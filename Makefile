@@ -1,5 +1,5 @@
 APP_NAME := suture
-VERSION  := 0.1.0
+VERSION  := 0.1.2
 LDFLAGS  := -s -w -X github.com/okysu/suture/internal/version.Version=v$(VERSION)
 DIST_DIR := dist
 WIN_HOST := okysu@10.126.126.1

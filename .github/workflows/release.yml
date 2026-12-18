@@ -31,10 +31,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Set Release Version in mygo.json
+      - name: Set Release Version in mygo.json and version.go
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           sed -i "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
+          sed -i "s/var Version = \".*\"/var Version = \"v${TAG}\"/" internal/version/version.go
       - name: Build .deb, .rpm, and .tar.gz via MyGo
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform linux/amd64 -o dist
       - name: Build Linux AppImage
@@ -63,10 +64,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Set Release Version in mygo.json
+      - name: Set Release Version in mygo.json and version.go
         run: |
           TAG="${GITHUB_REF_NAME#v}"
           sed -i '' "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
+          sed -i '' "s/var Version = \".*\"/var Version = \"v${TAG}\"/" internal/version/version.go
       - name: Build macOS .app & .dmg (arm64 + amd64) via MyGo
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform darwin/arm64,darwin/amd64 -o dist
       - name: Archive .app bundles as zip as well
@@ -99,11 +101,12 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Set Release Version in mygo.json
+      - name: Set Release Version in mygo.json and version.go
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME -replace '^v', ''
           (Get-Content mygo.json) -replace '"version": ".*"', "`"version`": `"$tag`"" | Set-Content mygo.json
+          (Get-Content internal/version/version.go) -replace 'var Version = ".*"', "var Version = `"v$tag`"" | Set-Content internal/version/version.go
       - name: Build Windows NSIS Setup Installer (.exe) via MyGo
         shell: pwsh
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform windows/amd64 -o dist
