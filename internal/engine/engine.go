@@ -225,7 +225,12 @@ func (e *Engine) Start() error {
 	}
 
 	if e.inputBackend != nil {
-		_ = e.inputBackend.Start(ctx, e.onLocalInputEvent)
+		if err := e.inputBackend.Start(ctx, e.onLocalInputEvent); err != nil {
+			log.Printf("[suture] input backend: %v", err)
+			e.mu.Lock()
+			e.inputErr = err.Error()
+			e.mu.Unlock()
+		}
 	}
 
 	// Symmetric P2P: EVERY device listens for incoming peer connections so either

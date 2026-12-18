@@ -30,3 +30,32 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
           retention-days: 14
+
+  build-macos-app:
+    # A bare binary cannot hold its own Accessibility / Input Monitoring grant,
+    # which the macOS event tap needs: testers get a real Suture.app instead.
+    name: macOS .app (arm64 + amd64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build Suture.app via MyGo
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform darwin/arm64,darwin/amd64 -o dist
+      - name: Zip .app bundles
+        run: |
+          SHORT="${GITHUB_SHA::7}"
+          for arch in arm64 amd64; do
+            if [ -d "dist/darwin-${arch}/Suture.app" ]; then
+              ditto -c -k --sequesterRsrc --keepParent "dist/darwin-${arch}/Suture.app" "dist/suture-dev-${SHORT}-darwin-${arch}-app.zip"
+            fi
+          done
+          ls -lh dist/*.zip
+      - name: Upload macOS dev app
+        uses: actions/upload-artifact@v4
+        with:
+          name: suture-dev-macos-${{ github.sha }}
+          path: dist/*-app.zip
+          retention-days: 14

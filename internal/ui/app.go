@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -22,6 +23,10 @@ import (
 )
 
 type pageID string
+
+// headerHeight is the height of the main header row; on Linux it doubles as
+// the custom title bar (the window controls are centered in it).
+const headerHeight = 54
 
 const (
 	pageTopology  pageID = "topology"
@@ -51,6 +56,8 @@ type App struct {
 	win      *mygo.Window
 	tray     *mygo.Tray
 	quitting bool
+
+	shutdownOnce sync.Once
 
 	activePage     pageID
 	selectedDevice string
@@ -110,7 +117,7 @@ func Run(eng *engine.Engine) error {
 			}
 		}
 
-		app.win = mygo.NewWindow(mygo.WindowOptions{
+		winOpts := mygo.WindowOptions{
 			Title:     "Suture",
 			Width:     1120,
 			Height:    760,
@@ -118,7 +125,17 @@ func Run(eng *engine.Engine) error {
 			MinHeight: 600,
 			StateKey:  "suture.main",
 			Content:   ui.View(app.buildRoot),
-		})
+		}
+		// Draw our own header instead of the system title bar on every
+		// platform: the window controls (macOS traffic lights, Windows caption
+		// buttons, GTK buttons on Linux) sit over the 54px header row.
+		winOpts.TitleBarStyle = mygo.TitleBarHidden
+		winOpts.TitleBarHeight = headerHeight
+		if runtime.GOOS == "darwin" {
+			// Center the traffic lights vertically in the header.
+			winOpts.TrafficLightPosition = &mygo.Point{X: 18, Y: (headerHeight - 14) / 2}
+		}
+		app.win = mygo.NewWindow(winOpts)
 		_ = app.win.SetIcon(AppIconPNG())
 
 		app.initTray()
@@ -131,15 +148,41 @@ func Run(eng *engine.Engine) error {
 			}
 		})
 		app.win.OnClosed(func() {
-			eng.Close()
-			if app.tray != nil {
-				app.tray.Destroy()
+			if !app.quitting {
+				// Window closed without minimize-to-tray: quit the whole app.
+				mygo.App.Quit()
 			}
-			mygo.App.Quit()
 		})
 	})
 
-	return mygo.App.Run()
+	// Every quit path (Dock menu "Quit", Cmd+Q, tray "Quit", logout) goes
+	// through OnBeforeQuit. Mark the quit first so the window's OnClose lets
+	// the close through instead of hiding it to the tray.
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
+	mygo.App.OnQuitCanceled(func() { app.quitting = false })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { app.shutdown() })
+	// macOS: clicking the Dock icon while the window is hidden in the tray
+	// brings it back.
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if !hasVisibleWindows && app.win != nil && !app.quitting {
+			app.win.Show()
+			app.win.Focus()
+		}
+	})
+
+	err := mygo.App.Run()
+	app.shutdown()
+	return err
+}
+
+// shutdown releases input grabs, peers and the tray exactly once.
+func (a *App) shutdown() {
+	a.shutdownOnce.Do(func() {
+		a.eng.Close()
+		if a.tray != nil {
+			a.tray.Destroy()
+		}
+	})
 }
 
 // Invalidate schedules a UI redraw from any goroutine.
@@ -268,9 +311,20 @@ func (a *App) buildUpdateModal(c *ui.Context, tk *theme.Tokens) {
 func (a *App) buildSidebar(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
 	m := a.tr(c)
 
+	// With a hidden title bar (Linux), window controls placed on the left
+	// sit over the sidebar: keep clear of them and let that strip drag the window.
+	bar := c.TitleBar()
+	topPad := float32(16)
+	if bar.Left > 0 {
+		topPad = 0
+	}
+
 	ui.Column(c).Width(240).FillHeight().Background(tk.BgLayout).
 		BorderWidth(0, 1, 0, 0).BorderColor(tk.BorderSecondary).
-		Padding(16, 12, 12, 12).Gap(14).Children(func() {
+		Padding(topPad, 12, 12, 12).Gap(14).Children(func() {
+		if bar.Left > 0 {
+			ui.Row(c).FillWidth().Height(max(bar.Bottom, 8)).DragWindow()
+		}
 
 		// Brand header with Suture App Icon + live status
 		layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined}).FillWidth().Padding(12).Gap(8).Children(func() {
@@ -431,10 +485,12 @@ func (a *App) buildMainArea(c *ui.Context, tk *theme.Tokens, snap engine.Snapsho
 	}
 
 	ui.Column(c).Grow(1).FillHeight().Children(func() {
-		// Clean top header bar
-		ui.Row(c).FillWidth().Height(54).Padding(0, 24, 0, 24).
+		// Clean top header bar; on Linux it is also the window's title bar
+		// (drag to move, double-click to maximize, controls on the right).
+		bar := c.TitleBar()
+		ui.Row(c).FillWidth().Height(max(float32(headerHeight), bar.Height)).Padding(0, 24+bar.Right, 0, 24).
 			BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
-			AlignItems(ui.Center).Gap(10).Children(func() {
+			AlignItems(ui.Center).Gap(10).DragWindow().Children(func() {
 			ui.Text(c, title).Bold().FontSize(16).TextColor(tk.Text)
 			if snap.CursorLocked {
 				display.Tag(c, m.BadgeLocked, display.TagProps{Color: display.TagWarning, Icon: lucide.Lock()})

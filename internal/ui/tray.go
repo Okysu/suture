@@ -42,11 +42,8 @@ func (a *App) initTray() {
 			ID:    "quit",
 			Label: m.TrayQuit,
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				// OnBeforeQuit marks the quit; OnWillQuit releases resources.
 				a.quitting = true
-				a.eng.Close()
-				if a.tray != nil {
-					a.tray.Destroy()
-				}
 				mygo.App.Quit()
 			},
 		},
