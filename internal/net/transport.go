@@ -14,8 +14,18 @@ import (
 	"github.com/okysu/suture/internal/protocol"
 )
 
+const (
+	// HeartbeatInterval is how often each side sends MsgHeartbeat.
+	HeartbeatInterval = 2 * time.Second
+	// HeartbeatTimeout closes a connection that has been silent this long,
+	// once the peer has shown it sends heartbeats. TCP keepalive alone takes
+	// ~90s to notice a dead peer on macOS, leaving input grabbed meanwhile.
+	HeartbeatTimeout = 8 * time.Second
+)
+
 // PeerConn wraps an active TCP/TLS connection to a Suture peer with
-// non-blocking buffered writes and clean shutdown.
+// non-blocking buffered writes, input-first prioritization, heartbeats and
+// clean shutdown.
 type PeerConn struct {
 	DeviceID    string
 	DeviceName  string
@@ -25,10 +35,11 @@ type PeerConn struct {
 	RemoteAddr  string
 	Fingerprint string
 
-	raw    stdnet.Conn
-	sendCh chan protocol.Frame
-	done   chan struct{}
-	once   sync.Once
+	raw     stdnet.Conn
+	inputCh chan protocol.Frame // KVM input & screen switching: always written first
+	sendCh  chan protocol.Frame // bulk traffic (clipboard chunks, hub, topology)
+	done    chan struct{}
+	once    sync.Once
 }
 
 func newPeerConn(c stdnet.Conn) *PeerConn {
@@ -39,6 +50,11 @@ func newPeerConn(c stdnet.Conn) *PeerConn {
 	}
 	fp := ""
 	if tc, ok := c.(*tls.Conn); ok {
+		if tcp, ok := tc.NetConn().(*stdnet.TCPConn); ok {
+			_ = tcp.SetNoDelay(true)
+			_ = tcp.SetKeepAlive(true)
+			_ = tcp.SetKeepAlivePeriod(10 * time.Second)
+		}
 		state := tc.ConnectionState()
 		if len(state.PeerCertificates) > 0 {
 			fp = CertFingerprint(state.PeerCertificates[0].Raw)
@@ -48,37 +64,49 @@ func newPeerConn(c stdnet.Conn) *PeerConn {
 		RemoteAddr:  c.RemoteAddr().String(),
 		Fingerprint: fp,
 		raw:         c,
+		inputCh:     make(chan protocol.Frame, 1024),
 		sendCh:      make(chan protocol.Frame, 512),
 		done:        make(chan struct{}),
 	}
 	go p.writeLoop()
+	go p.heartbeatLoop()
 	return p
+}
+
+// isInputFrame reports whether a frame belongs on the low-latency input lane.
+func isInputFrame(t protocol.MsgType) bool {
+	switch t {
+	case protocol.MsgHeartbeat, protocol.MsgScreenEnter, protocol.MsgScreenLeave, protocol.MsgFocusChange,
+		protocol.MsgMouseMove, protocol.MsgMouseMoveRel, protocol.MsgMouseButton,
+		protocol.MsgMouseWheel, protocol.MsgKeyEvent, protocol.MsgDisconnect:
+		return true
+	}
+	return false
 }
 
 func (p *PeerConn) writeLoop() {
 	bw := bufio.NewWriterSize(p.raw, 64*1024)
 	for {
+		var f protocol.Frame
+		// Input frames always go first, so a large clipboard transfer never
+		// delays (or drops) mouse and keyboard events behind it.
 		select {
-		case <-p.done:
-			return
-		case f := <-p.sendCh:
-			if err := protocol.WriteFrame(bw, f.Type, f.Payload); err != nil {
-				p.Close()
+		case f = <-p.inputCh:
+		default:
+			select {
+			case <-p.done:
 				return
+			case f = <-p.inputCh:
+			case f = <-p.sendCh:
 			}
-			// Drain queued frames before flushing for low syscall overhead.
-		drain:
-			for {
-				select {
-				case next := <-p.sendCh:
-					if err := protocol.WriteFrame(bw, next.Type, next.Payload); err != nil {
-						p.Close()
-						return
-					}
-				default:
-					break drain
-				}
-			}
+		}
+		if err := protocol.WriteFrame(bw, f.Type, f.Payload); err != nil {
+			p.Close()
+			return
+		}
+		// Coalesce queued input into one flush; flush input immediately even
+		// when bulk frames are still waiting.
+		if len(p.inputCh) == 0 && (isInputFrame(f.Type) || len(p.sendCh) == 0) {
 			if err := bw.Flush(); err != nil {
 				p.Close()
 				return
@@ -87,22 +115,42 @@ func (p *PeerConn) writeLoop() {
 	}
 }
 
+func (p *PeerConn) heartbeatLoop() {
+	t := time.NewTicker(HeartbeatInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-p.done:
+			return
+		case <-t.C:
+			_ = p.Send(protocol.MsgHeartbeat, nil)
+		}
+	}
+}
+
 // Send queues a raw frame to the peer.
 func (p *PeerConn) Send(msgType protocol.MsgType, payload []byte) error {
+	ch := p.sendCh
+	if isInputFrame(msgType) {
+		ch = p.inputCh
+	}
+	frame := protocol.Frame{Type: msgType, Payload: payload}
 	select {
 	case <-p.done:
 		return errors.New("net: peer connection closed")
-	case p.sendCh <- protocol.Frame{Type: msgType, Payload: payload}:
+	case ch <- frame:
 		return nil
 	default:
-		// Drop high-frequency mouse moves if buffer is saturated, rather than blocking KVM.
-		if msgType == protocol.MsgMouseMove || msgType == protocol.MsgMouseMoveRel {
+		// Drop high-frequency moves and heartbeats if the lane is saturated
+		// rather than blocking KVM; the next move carries the latest position.
+		switch msgType {
+		case protocol.MsgMouseMove, protocol.MsgMouseMoveRel, protocol.MsgHeartbeat:
 			return nil
 		}
 		select {
 		case <-p.done:
 			return errors.New("net: peer connection closed")
-		case p.sendCh <- protocol.Frame{Type: msgType, Payload: payload}:
+		case ch <- frame:
 			return nil
 		case <-time.After(3 * time.Second):
 			return errors.New("net: send timeout")
@@ -137,13 +185,24 @@ func (p *PeerConn) Done() <-chan struct{} {
 }
 
 // ReadLoop reads frames until the connection closes and invokes handler.
+// Heartbeats are consumed here. Once the peer has sent one, silence longer
+// than HeartbeatTimeout closes the connection (older peers without
+// heartbeats are never timed out).
 func (p *PeerConn) ReadLoop(handler func(p *PeerConn, frame protocol.Frame)) {
 	br := bufio.NewReaderSize(p.raw, 64*1024)
+	sendsHeartbeats := false
 	for {
+		if sendsHeartbeats {
+			_ = p.raw.SetReadDeadline(time.Now().Add(HeartbeatTimeout))
+		}
 		frame, err := protocol.ReadFrame(br)
 		if err != nil {
 			p.Close()
 			return
+		}
+		if frame.Type == protocol.MsgHeartbeat {
+			sendsHeartbeats = true
+			continue
 		}
 		handler(p, frame)
 	}

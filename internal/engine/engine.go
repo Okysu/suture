@@ -72,15 +72,21 @@ type Engine struct {
 	suppressedAutoPeers map[string]bool
 	activeScreenID      string // Screen controlled by THIS device's mouse
 	kbdTargetID         string // Screen receiving THIS device's keyboard (Unified Keyboard)
-	remoteCursorX  int32
-	remoteCursorY  int32
-	cursorLocked   bool
-	running        bool
-	inputErr       string
-	lastErr        string
-	seqID          uint64
-	edgePendingTo  string
-	edgeHitAt      time.Time
+	remoteCursorX       int32
+	remoteCursorY       int32
+	cursorLocked        bool
+	running             bool
+	inputErr            string
+	lastErr             string
+	seqID               uint64
+	edgePendingTo       string
+	edgeHitAt           time.Time
+	injectorID          string // Peer currently injecting input into this device
+
+	saveMu sync.Mutex
+	ipMu   sync.Mutex
+	ips    []string
+	ipsAt  time.Time
 
 	cancel   context.CancelFunc
 	onChange func()
@@ -94,8 +100,8 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 	}
 
 	e := &Engine{
-		cfg:            cfg,
-		cfgPath:        cfgPath,
+		cfg:                 cfg,
+		cfgPath:             cfgPath,
 		identity:            id,
 		topo:                topology.New(cfg.CornerDeadzone),
 		peers:               make(map[string]*snet.PeerConn),
@@ -214,13 +220,14 @@ func (e *Engine) Start() error {
 	e.lastErr = ""
 	autoDiscover := e.cfg.AutoDiscover
 	savedHost := e.cfg.HostAddress
+	autoClean := e.cfg.AutoCleanStaging
 	e.mu.Unlock()
 
 	if autoDiscover {
 		e.discovery.Start(ctx)
 	}
 
-	if e.cfg.AutoCleanStaging {
+	if autoClean {
 		go func() { _ = e.clipMgr.CleanStaging(24 * time.Hour) }()
 	}
 
@@ -402,7 +409,10 @@ func (e *Engine) onPeerConnected(peer *snet.PeerConn) {
 
 	// If we are Host, broadcast the canonical 2D screen topology to all clients
 	// so every device sees the exact same Left/Right/Top/Bottom arrangement.
-	if e.cfg.Role == config.RoleHost {
+	e.mu.RLock()
+	isHost := e.cfg.Role == config.RoleHost
+	e.mu.RUnlock()
+	if isHost {
 		e.broadcastTopology()
 	}
 
@@ -426,14 +436,23 @@ func (e *Engine) onPeerDisconnected(peer *snet.PeerConn) {
 	if needKbdUngrab {
 		e.kbdTargetID = e.cfg.DeviceID
 	}
+	// If this peer was driving our input, keys/buttons it pressed must not
+	// stay held just because the connection died before its ScreenLeave.
+	wasInjecting := e.injectorID == peer.DeviceID
+	if wasInjecting {
+		e.injectorID = ""
+	}
 	e.mu.Unlock()
 
-	if needUngrab && e.inputBackend != nil {
-		e.inputBackend.ReleaseAllKeys()
-		_ = e.inputBackend.SetGrabbed(false)
-	} else if needKbdUngrab && e.inputBackend != nil {
-		e.inputBackend.ReleaseAllKeys()
-		_ = e.inputBackend.SetKeyboardGrabbed(false)
+	if e.inputBackend != nil {
+		if needUngrab || needKbdUngrab || wasInjecting {
+			e.inputBackend.ReleaseAllKeys()
+		}
+		if needUngrab {
+			_ = e.inputBackend.SetGrabbed(false)
+		} else if needKbdUngrab {
+			_ = e.inputBackend.SetKeyboardGrabbed(false)
+		}
 	}
 	e.topo.SetOnline(peer.DeviceID, false)
 	e.notify()
@@ -638,6 +657,13 @@ func (e *Engine) returnToLocalScreen(x, y int32) {
 
 func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 	switch frame.Type {
+	case protocol.MsgScreenEnter, protocol.MsgMouseButton, protocol.MsgKeyEvent:
+		e.mu.Lock()
+		e.injectorID = peer.DeviceID
+		e.mu.Unlock()
+	}
+
+	switch frame.Type {
 	case protocol.MsgScreenEnter:
 		var enter protocol.ScreenEnter
 		if protocol.DecodeJSON(frame.Payload, &enter) == nil && e.inputBackend != nil {
@@ -695,7 +721,10 @@ func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 	case protocol.MsgScreenInfo:
 		var info protocol.ScreenInfo
 		if protocol.DecodeJSON(frame.Payload, &info) == nil {
+			// Snapshot reads peer fields under e.mu.
+			e.mu.Lock()
 			peer.DeviceName = info.DeviceName
+			e.mu.Unlock()
 			e.topo.Rename(peer.DeviceID, info.DeviceName)
 			e.persistTopology()
 			e.notify()
@@ -778,8 +807,7 @@ func (e *Engine) sendToPeerJSON(deviceID string, msgType protocol.MsgType, v any
 func (e *Engine) Config() *config.Config {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	cp := *e.cfg
-	return &cp
+	return cloneConfig(e.cfg)
 }
 
 func (e *Engine) UpdateDeviceName(name string) {
@@ -793,8 +821,11 @@ func (e *Engine) UpdateDeviceName(name string) {
 	port := e.cfg.ListenPort
 	e.mu.Unlock()
 
+	e.mu.RLock()
+	stagingDir, lazy := e.cfg.StagingDir, e.cfg.LazyTransfer
+	e.mu.RUnlock()
 	e.topo.Rename(localID, name)
-	e.clipMgr.UpdateConfig(name, e.cfg.StagingDir, e.cfg.LazyTransfer)
+	e.clipMgr.UpdateConfig(name, stagingDir, lazy)
 	e.discovery.UpdateSelf(name, role, port)
 	e.broadcastJSON(protocol.MsgScreenInfo, protocol.ScreenInfo{
 		DeviceID:   localID,
@@ -812,9 +843,10 @@ func (e *Engine) UpdateNetworkSettings(role config.Role, port int, hostAddr stri
 		e.cfg.ListenPort = port
 	}
 	e.cfg.HostAddress = hostAddr
+	name, listenPort := e.cfg.DeviceName, e.cfg.ListenPort
 	e.mu.Unlock()
 
-	e.discovery.UpdateSelf(e.cfg.DeviceName, string(role), e.cfg.ListenPort)
+	e.discovery.UpdateSelf(name, string(role), listenPort)
 	e.saveConfig()
 	if wasRunning {
 		e.Stop()
@@ -1032,7 +1064,8 @@ func (e *Engine) upsertKnownPeerLocked(kp config.KnownPeer) {
 
 func (e *Engine) ForgetPeer(deviceID string) {
 	e.mu.Lock()
-	filtered := e.cfg.KnownPeers[:0]
+	// New slice: in-place filtering would mutate arrays shared with config copies.
+	filtered := make([]config.KnownPeer, 0, len(e.cfg.KnownPeers))
 	for _, kp := range e.cfg.KnownPeers {
 		if kp.DeviceID != deviceID {
 			filtered = append(filtered, kp)
@@ -1185,7 +1218,7 @@ func (e *Engine) Snapshot() Snapshot {
 		DeviceName:     e.cfg.DeviceName,
 		ListenPort:     e.cfg.ListenPort,
 		HostAddress:    e.cfg.HostAddress,
-		LocalIPs:       snet.LocalIPv4Addresses(),
+		LocalIPs:       e.localIPs(),
 		Fingerprint:    e.identity.Fingerprint,
 		ActiveScreenID: e.activeScreenID,
 		CursorLocked:   e.cursorLocked,
@@ -1212,10 +1245,33 @@ func (e *Engine) persistTopology() {
 
 func (e *Engine) saveConfig() {
 	e.mu.RLock()
-	cfg := *e.cfg
+	cfg := cloneConfig(e.cfg)
 	path := e.cfgPath
 	e.mu.RUnlock()
-	_ = config.Save(path, &cfg)
+	// Serialize writers so concurrent saves never interleave in the file.
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+	_ = config.Save(path, cfg)
+}
+
+// cloneConfig copies cfg including its slices, which are otherwise shared
+// with the live config and mutated in place under e.mu.
+func cloneConfig(c *config.Config) *config.Config {
+	cp := *c
+	cp.KnownPeers = append([]config.KnownPeer(nil), c.KnownPeers...)
+	cp.Screens = append([]config.ScreenPlacement(nil), c.Screens...)
+	return &cp
+}
+
+// localIPs caches the interface scan: Snapshot runs on every UI redraw.
+func (e *Engine) localIPs() []string {
+	e.ipMu.Lock()
+	defer e.ipMu.Unlock()
+	if time.Since(e.ipsAt) > 5*time.Second {
+		e.ips = snet.LocalIPv4Addresses()
+		e.ipsAt = time.Now()
+	}
+	return append([]string(nil), e.ips...)
 }
 
 func (e *Engine) SetOnChange(fn func()) {
