@@ -59,11 +59,10 @@
 
 ## 下载使用
 
-前往 [GitHub Releases](https://github.com/Okysu/suture/releases) 直接下载对应平台预编译包：
-- **Windows (`amd64`)**：`suture-*-windows-amd64.zip`
-- **Linux (`amd64`)**：`suture-*-linux-amd64.tar.gz`
-- **macOS Apple Silicon (`arm64`)**：`suture-*-darwin-arm64.tar.gz`
-- **macOS Intel (`amd64`)**：`suture-*-darwin-amd64.tar.gz`
+前往 [GitHub Releases](https://github.com/Okysu/suture/releases) 直接下载各平台原生安装包：
+- **Windows (`amd64`)**：`suture-setup-*-amd64.exe`（NSIS 安装引导向导）与免安装便携版 `.zip`
+- **macOS (`arm64` Apple Silicon & `amd64` Intel)**：`suture-*-arm64.dmg` / `suture-*-amd64.dmg` 磁盘镜像与 `Suture.app` 压缩包
+- **Linux (`amd64`)**：`suture-*-linux-amd64.AppImage`、`.deb`、`.rpm` 与 `.tar.gz`
 
 ## 构建与打包
 

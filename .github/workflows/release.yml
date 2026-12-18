@@ -9,35 +9,141 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build & Publish Release
+  test:
+    name: Run Unit Tests & Vet
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
+      - run: go test -v ./...
+      - run: go vet ./...
 
-      - name: Run Tests & Vet
-        run: |
-          go test -v ./...
-          go vet ./...
-
-      - name: Build Release Packages
+  build-linux:
+    name: Build Linux (AppImage + .deb + .rpm + .tar.gz)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set Release Version in mygo.json
         run: |
           TAG="${GITHUB_REF_NAME#v}"
-          make package VERSION="$TAG"
-          cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          sed -i "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
+      - name: Build .deb, .rpm, and .tar.gz via MyGo
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform linux/amd64 -o dist
+      - name: Build Linux AppImage
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          chmod +x scripts/build-appimage.sh
+          ./scripts/build-appimage.sh "${TAG}" dist
+      - name: Collect Linux Artifacts
+        run: |
+          mkdir -p out-linux
+          find dist -maxdepth 3 \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" -o -name "*.tar.gz" \) -exec cp {} out-linux/ \;
+          ls -lh out-linux/
+      - name: Upload Linux Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: out-linux/*
 
+  build-macos:
+    name: Build macOS (.app + .dmg for Apple Silicon & Intel)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set Release Version in mygo.json
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          sed -i '' "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
+      - name: Build macOS .app & .dmg (arm64 + amd64) via MyGo
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform darwin/arm64,darwin/amd64 -o dist
+      - name: Archive .app bundles as zip as well
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          if [ -d "dist/darwin-arm64/Suture.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/darwin-arm64/Suture.app "dist/suture-${TAG}-darwin-arm64-app.zip"
+          fi
+          if [ -d "dist/darwin-amd64/Suture.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/darwin-amd64/Suture.app "dist/suture-${TAG}-darwin-amd64-app.zip"
+          fi
+      - name: Collect macOS Artifacts
+        run: |
+          mkdir -p out-macos
+          find dist -maxdepth 3 \( -name "*.dmg" -o -name "*-app.zip" \) -exec cp {} out-macos/ \;
+          ls -lh out-macos/
+      - name: Upload macOS Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: out-macos/*
+
+  build-windows:
+    name: Build Windows (NSIS Setup Installer .exe + Portable .zip)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Set Release Version in mygo.json
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          (Get-Content mygo.json) -replace '"version": ".*"', "`"version`": `"$tag`"" | Set-Content mygo.json
+      - name: Build Windows NSIS Setup Installer (.exe) via MyGo
+        shell: pwsh
+        run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform windows/amd64 -o dist
+      - name: Package Portable Windows .zip
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME -replace '^v', ''
+          $exe = Get-ChildItem -Path dist -Recurse -Filter "Suture.exe" | Select-Object -First 1
+          if ($exe) {
+            Compress-Archive -Path $exe.FullName, LICENSE, README.md, README.zh-CN.md -DestinationPath "dist/suture-$tag-windows-amd64-portable.zip" -Force
+          }
+      - name: Collect Windows Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out-windows | Out-Null
+          Get-ChildItem -Path dist -Recurse -Include "*setup*.exe","*portable.zip" | Copy-Item -Destination out-windows/
+          Get-ChildItem out-windows/
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: out-windows/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-files
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/SHA256SUMS.txt
+          files: release-files/*

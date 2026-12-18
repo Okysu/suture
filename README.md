@@ -59,7 +59,10 @@ Working daily across Windows and Linux with traditional tools like **Deskflow + 
 
 ## Download
 
-Pre-built binaries for **Windows (`amd64`)**, **Linux (`amd64`)**, and **macOS (`arm64` Apple Silicon & `amd64` Intel)** are available on the [GitHub Releases](https://github.com/Okysu/suture/releases) page.
+Native installers and packages are automatically built on [GitHub Releases](https://github.com/Okysu/suture/releases):
+- **Windows (`amd64`)**: `suture-setup-*-amd64.exe` (NSIS Setup Installer) & `suture-*-windows-amd64-portable.zip`
+- **macOS (`arm64` Apple Silicon & `amd64` Intel)**: `suture-*-arm64.dmg` / `suture-*-amd64.dmg` & `.app` bundle zip
+- **Linux (`amd64`)**: `suture-*-linux-amd64.AppImage`, `.deb`, `.rpm`, and `.tar.gz`
 
 ## Build & Package
 
