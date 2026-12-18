@@ -1,0 +1,11 @@
+# Built binaries & release packages
+/suture
+/suture.exe
+/suture-darwin-*
+/dist/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
