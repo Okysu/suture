@@ -2,6 +2,22 @@
 
 All notable changes to **Suture** will be documented in this file.
 
+## [v0.1.3] - 2026-12-18
+
+### Fixed
+- **macOS pointer stuck / ~1fps when controlling other screens**: input capture rewritten around a `CGEventTap` (Deskflow-style). Raw mouse deltas with the cursor frozen replace the per-tick warp to screen center that triggered macOS' 250ms local-event suppression. Local keyboard, clicks and scrolling are no longer leaked to the Mac while controlling a remote screen; Unified Keyboard capture now works on macOS.
+- **macOS injection**: drag events while a button is held, double-click counts, modifier flags on every event (Cmd/Shift shortcuts), and scrolling via the non-variadic `CGEventCreateScrollWheelEvent2` (arm64).
+- **Dock "Quit" / Cmd+Q did nothing** when minimize-to-tray was on; every quit path now quits. Clicking the Dock icon re-shows a hidden window.
+- **Dead connections**: 2s application heartbeat, peers silent for 8s are dropped so a grabbed cursor is released promptly (instead of ~90s TCP keepalive).
+- **Input lag during clipboard transfers**: mouse/keyboard frames use a priority lane ahead of clipboard and SuperHub data.
+- **Stuck keys/buttons** on the controlled device when the controlling peer disconnects abruptly.
+- Several data races around peer names and config persistence.
+
+### Changed
+- Custom title bar on all platforms (no system title bar); the header row drags the window.
+- macOS now asks for Accessibility & Input Monitoring permission and shows a notice when it is missing.
+- Dev builds also produce `Suture.app` zips for macOS testers.
+
 ## [v0.1.0] - 2026-12-18
 
 ### Added
