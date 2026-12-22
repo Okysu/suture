@@ -135,6 +135,11 @@ jobs:
     needs: [build-linux, build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags, for the commit-list fallback
+      - name: Write Release Notes from CHANGELOG.md
+        run: bash scripts/release-notes.sh "${GITHUB_REF_NAME}" > release-notes.md
       - name: Download All Artifacts
         uses: actions/download-artifact@v4
         with:
@@ -148,5 +153,6 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           generate_release_notes: true
           files: release-files/*
