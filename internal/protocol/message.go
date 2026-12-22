@@ -154,6 +154,7 @@ type ClipOffer struct {
 	Files        []FileMeta `json:"files,omitempty"`
 	InlineFormat string     `json:"inline_format,omitempty"`
 	InlineData   []byte     `json:"inline_data,omitempty"` // Optional eager payload for tiny text
+	Unrecorded   bool       `json:"unrecorded,omitempty"`  // Keep it out of clipboard histories
 }
 
 // ClipRequest asks the source device to stream a specific MIME format (or file)

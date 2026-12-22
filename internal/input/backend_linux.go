@@ -32,6 +32,10 @@ type linuxBackend struct {
 	lastInjectedNs atomic.Int64
 	hasXTest       bool
 	hasXFixes      bool
+	// hidden after a peer's pointer left this screen (guarded by mu); the server
+	// counts hide requests per client, so hides and shows must stay balanced.
+	idleHidden       bool
+	hiddenX, hiddenY int16
 	keycodeToSym map[xproto.Keycode]xproto.Keysym
 	symToKeycode map[xproto.Keysym]xproto.Keycode
 	pressedKeys  map[protocol.VirtualKey]bool
@@ -189,6 +193,7 @@ func (b *linuxBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) e
 				if err != nil {
 					continue
 				}
+				b.showIfMoved(reply.RootX, reply.RootY)
 				btnDown := reply.Mask&(xproto.KeyButMaskButton1|xproto.KeyButMaskButton2|xproto.KeyButMaskButton3) != 0
 				if btnDown && !lastBtnDown && onEvent != nil {
 					onEvent(CapturedEvent{Kind: EventLocalClick})
@@ -413,6 +418,39 @@ func (b *linuxBackend) SetKeyboardGrabbed(grabbed bool) error {
 	return nil
 }
 
+// SetIdleHidden hides the pointer after a peer's pointer has left this screen.
+// It comes back when a peer moves it again or the local mouse is used.
+func (b *linuxBackend) SetIdleHidden(hidden bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.hasXFixes || hidden == b.idleHidden {
+		return nil
+	}
+	if !hidden {
+		b.idleHidden = false
+		return xfixes.ShowCursorChecked(b.conn, b.root).Check()
+	}
+	pos, err := xproto.QueryPointer(b.conn, b.root).Reply()
+	if err != nil {
+		return err
+	}
+	if err := xfixes.HideCursorChecked(b.conn, b.root).Check(); err != nil {
+		return err
+	}
+	b.hiddenX, b.hiddenY = pos.RootX, pos.RootY
+	b.idleHidden = true
+	return nil
+}
+
+func (b *linuxBackend) showIfMoved(x, y int16) {
+	b.mu.Lock()
+	moved := b.idleHidden && (x != b.hiddenX || y != b.hiddenY)
+	b.mu.Unlock()
+	if moved {
+		_ = b.SetIdleHidden(false)
+	}
+}
+
 func (b *linuxBackend) WarpCursor(x, y int32) error {
 	return xproto.WarpPointerChecked(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, int16(x), int16(y)).Check()
 }
@@ -522,6 +560,13 @@ func createBlankCursor(conn *xgb.Conn, root xproto.Window) xproto.Cursor {
 	if err := xproto.CreatePixmapChecked(conn, 1, pm, xproto.Drawable(root), 1, 1).Check(); err != nil {
 		return xproto.CursorNone
 	}
+	// A new pixmap's contents are undefined: clear it, or the "blank" cursor
+	// can show a black dot.
+	if gc, err := xproto.NewGcontextId(conn); err == nil {
+		_ = xproto.CreateGC(conn, gc, xproto.Drawable(pm), xproto.GcForeground, []uint32{0})
+		_ = xproto.PolyFillRectangle(conn, xproto.Drawable(pm), gc, []xproto.Rectangle{{Width: 1, Height: 1}})
+		_ = xproto.FreeGC(conn, gc)
+	}
 	cur, err := xproto.NewCursorId(conn)
 	if err != nil {
 		_ = xproto.FreePixmap(conn, pm)
@@ -536,6 +581,7 @@ func createBlankCursor(conn *xgb.Conn, root xproto.Window) xproto.Cursor {
 }
 
 func (b *linuxBackend) Close() error {
+	_ = b.SetIdleHidden(false)
 	_ = b.SetGrabbed(false)
 	if b.conn != nil {
 		b.conn.Close()

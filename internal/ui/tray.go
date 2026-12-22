@@ -1,68 +1,37 @@
 package ui
 
-import (
-	"github.com/egoist/mygo"
-)
+import "github.com/egoist/mygo"
 
-// initTray creates the native OS system tray icon and context menu so Suture
-// can run persistently in the background on Windows and Linux.
+// initTray creates the system tray icon, which keeps Suture running and in
+// reach while its window is closed.
 func (a *App) initTray() {
-	m := a.trCurrent()
+	m := a.tr()
+	item := func(id, label string, click func()) *mygo.MenuItem {
+		return &mygo.MenuItem{ID: id, Label: label, Click: func(*mygo.MenuItem, *mygo.Window) { click() }}
+	}
 	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{
-			ID:    "show",
-			Label: m.TrayShowWindow,
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if a.win != nil {
-					a.win.Show()
-					a.win.Focus()
-				}
-			},
-		},
-		{
-			ID:    "toggle",
-			Label: m.TrayToggleSharing,
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				if a.eng.Snapshot().Running {
-					a.eng.Stop()
-				} else {
-					_ = a.eng.Start()
-				}
-			},
-		},
-		{
-			ID:    "lock",
-			Label: m.TrayToggleLock,
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				a.eng.ToggleCursorLock()
-			},
-		},
+		item("show", m.TrayShow, a.showMain),
+		item("quick", m.TrayQuick, a.toggleQuick),
 		mygo.Separator(),
-		{
-			ID:    "quit",
-			Label: m.TrayQuit,
-			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
-				// OnBeforeQuit marks the quit; OnWillQuit releases resources.
-				a.quitting = true
-				mygo.App.Quit()
-			},
-		},
+		item("toggle", m.TrayToggle, func() {
+			if a.eng.Snapshot().Running {
+				a.eng.Stop()
+			} else {
+				a.startSharing()
+			}
+		}),
+		item("lock", m.TrayLock, a.eng.ToggleCursorLock),
+		mygo.Separator(),
+		item("quit", m.TrayQuit, func() {
+			// OnBeforeQuit marks the quit; OnWillQuit releases resources.
+			a.quitting = true
+			mygo.App.Quit()
+		}),
 	})
-
-	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:      "suture.tray",
-		Icon:    TrayIconPNG(),
-		ToolTip: "Suture",
-		Menu:    menu,
-	})
+	tray, err := mygo.NewTray(mygo.TrayOptions{ID: "suture.tray", Icon: TrayIconPNG(), ToolTip: "Suture", Menu: menu})
 	if err != nil {
 		return
 	}
-	tray.OnClick(func() {
-		if a.win != nil {
-			a.win.Show()
-			a.win.Focus()
-		}
-	})
+	tray.OnClick(a.showMain)
 	a.tray = tray
 }

@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/okysu/suture/internal/autostart"
 	"github.com/okysu/suture/internal/clipboard"
 	"github.com/okysu/suture/internal/config"
+	"github.com/okysu/suture/internal/history"
 	"github.com/okysu/suture/internal/input"
 	snet "github.com/okysu/suture/internal/net"
 	"github.com/okysu/suture/internal/protocol"
@@ -48,7 +50,7 @@ type Snapshot struct {
 	KnownPeers     []config.KnownPeer
 	Discovered     []snet.DiscoveredPeer
 	Screens        []topology.Screen
-	ClipHistory    []clipboard.HistoryEntry
+	HistoryError   string // why the clipboard history is not saved, if so
 	Transfers      []clipboard.TransferState
 	HubItems       []clipboard.HubItem
 }
@@ -63,6 +65,7 @@ type Engine struct {
 	topo         *topology.Topology
 	inputBackend input.Backend
 	clipMgr      *clipboard.Manager
+	history      *history.Store
 	superHub     *clipboard.SuperHub
 	clipBridge   *clipboard.MyGoBridge
 	discovery    *snet.Discovery
@@ -78,6 +81,8 @@ type Engine struct {
 	running             bool
 	inputErr            string
 	lastErr             string
+	historyErr          string // why the history is not saved
+	lockKeySuspended    atomic.Bool
 	seqID               uint64
 	edgePendingTo       string
 	edgeHitAt           time.Time
@@ -133,6 +138,7 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 		IsLocal:    true,
 	})
 
+	e.history = history.New(retention(cfg.HistoryDays), e.notify)
 	e.clipMgr = clipboard.NewManager(
 		cfg.DeviceID,
 		cfg.DeviceName,
@@ -141,7 +147,9 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 		cfg.LazyTransfer,
 		clipboard.TransportHooks{
 			BroadcastOffer: func(offer protocol.ClipOffer) {
-				e.broadcastJSON(protocol.MsgClipOffer, offer)
+				if e.clipboardEnabled() {
+					e.broadcastJSON(protocol.MsgClipOffer, offer)
+				}
 			},
 			SendRequest: func(targetDeviceID string, req protocol.ClipRequest) error {
 				return e.sendToPeerJSON(targetDeviceID, protocol.MsgClipRequest, req)
@@ -162,6 +170,8 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 				}
 			},
 			OnStateChanged: e.notify,
+			OnRecord:       e.record,
+			OnFetched:      e.fetched,
 		},
 	)
 
@@ -284,6 +294,7 @@ func (e *Engine) Stop() {
 		_ = e.inputBackend.SetKeyboardGrabbed(false)
 		_ = e.inputBackend.SetGrabbed(false)
 	}
+	e.setIdleHidden(false)
 	for _, p := range peers {
 		p.Close()
 		e.topo.SetOnline(p.DeviceID, false)
@@ -294,6 +305,9 @@ func (e *Engine) Stop() {
 // Close shuts down the engine and releases OS resources.
 func (e *Engine) Close() {
 	e.Stop()
+	if err := e.history.Flush(); err != nil {
+		log.Printf("[suture] saving history: %v", err)
+	}
 	if e.clipBridge != nil {
 		e.clipBridge.Stop()
 	}
@@ -416,6 +430,15 @@ func (e *Engine) onPeerConnected(peer *snet.PeerConn) {
 		e.broadcastTopology()
 	}
 
+	// Until a peer moves onto this screen its pointer is unused: hide it. The
+	// local mouse, or a peer entering, brings it back.
+	e.mu.RLock()
+	idle := e.injectorID == "" && e.activeScreenID == e.cfg.DeviceID
+	e.mu.RUnlock()
+	if idle && e.inputBackend != nil {
+		e.setIdleHidden(true)
+	}
+
 	e.notify()
 }
 
@@ -442,11 +465,15 @@ func (e *Engine) onPeerDisconnected(peer *snet.PeerConn) {
 	if wasInjecting {
 		e.injectorID = ""
 	}
+	lastPeer := len(e.peers) == 0
 	e.mu.Unlock()
 
 	if e.inputBackend != nil {
 		if needUngrab || needKbdUngrab || wasInjecting {
 			e.inputBackend.ReleaseAllKeys()
+		}
+		if wasInjecting || lastPeer {
+			e.setIdleHidden(false)
 		}
 		if needUngrab {
 			_ = e.inputBackend.SetGrabbed(false)
@@ -465,10 +492,11 @@ func (e *Engine) onLocalInputEvent(ev input.CapturedEvent) {
 	kbdID := e.kbdTargetID
 	locked := e.cursorLocked
 	unifiedKbd := e.cfg.UnifiedKeyboard
+	lockKey := LockKeys[e.cfg.LockCursorKey]
 	e.mu.Unlock()
 
 	// Lock cursor toggle (ScrollLock by default)
-	if ev.Kind == input.EventKey && ev.Down && ev.Key == protocol.KeyScrollLock {
+	if ev.Kind == input.EventKey && ev.Down && lockKey != 0 && ev.Key == lockKey && !e.lockKeySuspended.Load() {
 		e.ToggleCursorLock()
 		return
 	}
@@ -655,6 +683,16 @@ func (e *Engine) returnToLocalScreen(x, y int32) {
 	e.notify()
 }
 
+// setIdleHidden hides or shows this machine's pointer when a peer's pointer
+// leaves or enters it, on backends that support it.
+func (e *Engine) setIdleHidden(hidden bool) {
+	if h, ok := e.inputBackend.(input.IdleHider); ok {
+		if err := h.SetIdleHidden(hidden); err != nil {
+			log.Printf("[suture] SetIdleHidden(%v) error: %v", hidden, err)
+		}
+	}
+}
+
 func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 	switch frame.Type {
 	case protocol.MsgScreenEnter, protocol.MsgMouseButton, protocol.MsgKeyEvent:
@@ -668,11 +706,13 @@ func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 		var enter protocol.ScreenEnter
 		if protocol.DecodeJSON(frame.Payload, &enter) == nil && e.inputBackend != nil {
 			_ = e.inputBackend.InjectMouseMove(enter.X, enter.Y)
+			e.setIdleHidden(false)
 		}
 
 	case protocol.MsgScreenLeave:
 		if e.inputBackend != nil {
 			e.inputBackend.ReleaseAllKeys()
+			e.setIdleHidden(true)
 		}
 
 	case protocol.MsgMouseMove:
@@ -732,7 +772,7 @@ func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 
 	case protocol.MsgClipOffer:
 		var offer protocol.ClipOffer
-		if protocol.DecodeJSON(frame.Payload, &offer) == nil {
+		if protocol.DecodeJSON(frame.Payload, &offer) == nil && e.clipboardEnabled() {
 			e.clipMgr.HandleRemoteOffer(offer)
 		}
 
@@ -1228,7 +1268,7 @@ func (e *Engine) Snapshot() Snapshot {
 		KnownPeers:     append([]config.KnownPeer(nil), e.cfg.KnownPeers...),
 		Discovered:     e.discovery.Peers(),
 		Screens:        e.topo.Screens(),
-		ClipHistory:    e.clipMgr.History(),
+		HistoryError:   e.historyErr,
 		Transfers:      e.clipMgr.Transfers(),
 		HubItems:       e.superHub.Items(),
 	}

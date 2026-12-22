@@ -3,577 +3,652 @@ package ui
 import (
 	"fmt"
 	"strings"
-
-	"github.com/egoist/mygo/ui"
 )
 
-// Messages holds all user-facing strings for Suture in one language.
+// Messages holds the texts of the interface in one language.
 type Messages struct {
-	WindowTitle string
 
-	// Navigation & Sidebar
-	StatusActive     string
-	StatusStopped    string
-	PeersConnected   string
-	SectionWorkspace string
-	SectionSystem    string
-	NavTopology      string
-	NavSuperHub      string
-	NavClipboard     string
-	NavSettings      string
-	BtnStartSharing  string
-	BtnStopSharing   string
-	TipLockCursor    string
-	TipUnlockCursor  string
-	TipDarkTheme     string
-	TipLightTheme    string
-	TipSwitchLang    string
+	// main
+	Search           string
+	Clear            string
+	DevicesConnected string
+	DevicesNone      string
+	DevicesStopped   string
+	Settings         string
+	Devices          string
+	Back             string
+	FilterAll        string
+	FilterText       string
+	FilterLink       string
+	FilterImage      string
+	FilterFiles      string
+	FilterHub        string
+	Today            string
+	Yesterday        string
+	FromHere         string
+	FromDevice       string
+	Copy             string
+	Copied           string
+	Show             string
+	Hide             string
+	SecretMeta       string
+	ImageTitle       string
+	ImageUnsized     string
+	FilesTitle       string
+	Locate           string
+	FoundCount       string
+	Located          string
+	BackToResults    string
+	BackToTop        string
+	NoMatch          string
+	NoMatchHint      string
+	EmptyTitle       string
+	EmptyHint        string
+	EmptyKind        string
+	PinHub           string
+	OpenLink         string
+	OpenFolder       string
+	Delete           string
+	ToastPinned      string
+	ToastFail        string
+	ErrOffline       string
+	ErrGone          string
+	Fetching         string
+	FetchingItem     string
 
-	// Header & Banners
-	TitleTopology   string
-	TitleSuperHub   string
-	TitleClipboard  string
-	TitleSettings   string
-	BadgeLocked     string
-	BadgePeerPort   string
-	BadgeConnected  string
-	BadgeError      string
-	BadgeNotice     string
-	NoticeInput     string
-	ToastStarted    string
-	ToastStopped    string
-	ToastStartFail  string
-	ToastHostMode   string
-	ToastClientMode string
-	ToastConnecting string
+	// banners
+	InputError     string
+	UpdateNew      string
+	UpdateTitle    string
+	UpdateSubtitle string
+	UpdateDownload string
+	UpdateLater    string
+	ToastChecking  string
+	ToastUpToDate  string
+	ToastUpdateErr string
 
-	// Topology View
-	CardThisDevice       string
-	LabelIP              string
-	BtnRoleHost          string
-	BtnRoleClient        string
-	PlaceholderHostAddr  string
-	BtnConnect           string
-	LabelTLSFingerprint  string
-	CardScreenArrange    string
-	HintScreenArrange    string
-	LabelPositionDevice  string
-	BtnLeft              string
-	BtnRight             string
-	BtnTop               string
-	BtnBottom            string
-	EmptyRemoteDevices   string
-	BadgeThisPC          string
-	BadgeOnline          string
-	BadgeOffline         string
-	CardConnectedPeers   string
-	BtnDisconnect        string
-	CardKnownPeers       string
-	HintKnownPeers       string
-	BadgeAutoConnect     string
-	BtnForgetPeer        string
-	CardLANDiscovery     string
-	BtnScanLAN           string
-	BadgeFoundCount      string
-	HintLANListening     string
-	BtnConnectAsClient   string
-	RoleHostLabel        string
-	RoleClientLabel      string
+	// device panel and page
+	Collapse         string
+	ThisDevice       string
+	ConnectedLeft    string
+	ConnectedRight   string
+	ConnectedTop     string
+	ConnectedBottom  string
+	ConnectedPlain   string
+	OfflineAuto      string
+	OfflineManual    string
+	Controlling      string
+	NoDevices        string
+	NoDevicesHint    string
+	ManageDevices    string
+	LockPointer      string
+	UnlockPointer    string
+	StartSharing     string
+	StopSharing      string
+	SharingOff       string
+	ToastStartFail   string
+	ScreenLayout     string
+	ScreenLayoutHint string
+	PlaceDevice      string
+	Left             string
+	Right            string
+	Top              string
+	Bottom           string
+	MyDevices        string
+	Disconnect       string
+	Forget           string
+	Connect          string
+	ToastConnecting  string
+	Nearby           string
+	NearbyNone       string
+	Rescan           string
+	ByAddress        string
+	AddressHint      string
+	MyAddress        string
 
-	// SuperHub View
-	HubDropTitle        string
-	HubDropSubtitle     string
-	HubDropRelease      string
-	HubToastAddFail     string
-	HubToastPinnedFiles string
-	HubPlaceholderNote  string
-	HubBtnPinText       string
-	HubToastPinnedText  string
-	HubBtnPinClipboard  string
-	HubBtnOpenFolder    string
-	HubSectionItems     string
-	HubHintDragOut      string
-	HubEmptyTitle       string
-	HubEmptySubtitle    string
-	HubBadgeReady       string
-	HubBadgeFetching    string
-	HubBadgeLazy        string
-	HubLabelLocalPath   string
-	HubLabelError       string
-	HubBtnFetch         string
-	HubBtnCopy          string
-	HubTipRemove        string
-	HubToastFetchFail   string
-	HubToastFetched     string
-	HubToastCopyFail    string
-	HubToastCopied      string
+	// shelf
+	HubDrop          string
+	HubDropRelease   string
+	HubNote          string
+	HubFromClipboard string
+	HubOpenFolder    string
+	HubEmpty         string
+	HubEmptyHint     string
+	HubFetch         string
+	HubFetching      string
+	HubReady         string
+	HubRemote        string
+	HubRemove        string
+	ToastFetched     string
 
-	// Clipboard View
-	ClipEngineTitle       string
-	ClipBadgeZeroCopy     string
-	ClipEngineDesc        string
-	ClipSectionTransfers  string
-	ClipBadgeCompleted    string
-	ClipSectionHistory    string
-	ClipBadgeItemCount    string
-	ClipEmptyTitle        string
-	ClipEmptySubtitle     string
-	ClipBadgeCached       string
-	ClipBadgeLazyOffer    string
-	ClipBtnApply          string
-	ClipBtnPinHub         string
-	ClipToastApplyFail    string
-	ClipToastApplied      string
-	ClipToastPinnedHub    string
+	// settings
+	CatShortcuts          string
+	CatClipboard          string
+	CatConnection         string
+	CatGeneral            string
+	CatAbout              string
+	DescShortcuts         string
+	DescClipboardSaved    string
+	DescClipboardMemory   string
+	DescClipboardFailed   string
+	KeyOpen               string
+	KeyOpenHint           string
+	KeyLock               string
+	KeyLockHint           string
+	KeyLocate             string
+	KeyLocateHint         string
+	KeyPress              string
+	KeyNeedsMod           string
+	KeyLockOnly           string
+	KeyTaken              string
+	KeyInUse              string
+	Retention             string
+	RetentionHint         string
+	RetentionSession      string
+	RetentionDays         string
+	RetentionForever      string
+	RetentionConfirmTitle string
+	RetentionConfirmText  string
+	MaskSecrets           string
+	MaskSecretsHint       string
+	SyncClipboard         string
+	SyncClipboardHint     string
+	LazyTransfer          string
+	LazyTransferHint      string
+	StagingDir            string
+	StagingDirHint        string
+	AutoClean             string
+	AutoCleanHint         string
+	ClearCache            string
+	ToastCacheCleared     string
+	ClearHistory          string
+	ClearHistoryHint      string
+	ClearAction           string
+	ClearConfirmTitle     string
+	ClearConfirmText      string
+	Cancel                string
+	ToastCleared          string
+	DeviceName            string
+	DeviceNameHint        string
+	PairingPIN            string
+	PairingPINHint        string
+	NotSet                string
+	ListenPort            string
+	ListenPortHint        string
+	ToastBadPort          string
+	SwitchDelay           string
+	SwitchDelayHint       string
+	Deadzone              string
+	DeadzoneHint          string
+	UnifiedKeyboard       string
+	UnifiedKeyboardHint   string
+	ToastSaved            string
+	Appearance            string
+	ThemeSystem           string
+	ThemeLight            string
+	ThemeDark             string
+	Language              string
+	LangAuto              string
+	LoginStart            string
+	ToastLoginFail        string
+	CloseToTray           string
+	CloseToTrayHint       string
+	Version               string
+	CheckUpdate           string
+	Source                string
+	OpenRepo              string
+	DeviceID              string
+	Fingerprint           string
 
-	// Settings View
-	SetSectionIdentity      string
-	SetLabelDeviceName      string
-	SetPlaceholderName      string
-	SetBtnSaveName          string
-	SetToastRenamed         string
-	SetLabelDeviceID        string
-	SetSectionNetwork       string
-	SetLabelListenPort      string
-	SetBtnApplyPort         string
-	SetToastPortUpdated     string
-	SetToastInvalidPort     string
-	SetLabelPairingPIN      string
-	SetPlaceholderPIN       string
-	SetBtnApplyPIN          string
-	SetToastPINUpdated      string
-	SetLabelDeadzone        string
-	SetLabelSwitchDelay     string
-	SetSwitchUnifiedKbd     string
-	SetBtnApply             string
-	SetToastDeadzone        string
-	SetToastSwitchDelay     string
-	SetHintDeadzone         string
-	SetHintSwitchDelay      string
-	SetSectionClipboard     string
-	SetSwitchEnableClip     string
-	SetSwitchLazyTransfer   string
-	SetSwitchAutoClean      string
-	SetLabelStagingDir      string
-	SetBtnSavePath          string
-	SetBtnClearCache        string
-	SetToastStagingSaved    string
-	SetToastCacheCleared    string
-	SetSectionAppearance    string
-	SetSwitchDarkMode       string
-	SetSwitchMinimizeToTray string
-	SetSwitchAutoStartLogin string
-	SetToastAutoStartFail   string
-	SetLabelLanguage        string
-	SetLangAuto             string
-	SetLangZh               string
-	SetLangEn               string
+	// quick window
+	QuickChoose   string
+	QuickCopy     string
+	QuickLocate   string
+	QuickClose    string
+	QuickFetching string
 
-	// System Tray
-	TrayShowWindow    string
-	TrayToggleSharing string
-	TrayToggleLock    string
-	TrayQuit          string
-
-	// Updates & About
-	UpdateBadgeNew      string
-	UpdateModalTitle    string
-	UpdateModalSubtitle string
-	UpdateBtnDownload   string
-	UpdateBtnLater      string
-	SetSectionAbout     string
-	SetLabelVersion     string
-	SetBtnCheckUpdate   string
-	SetBtnOpenRepo      string
-	ToastCheckingUpdate string
-	ToastUpToDate       string
-	ToastUpdateFound    string
-	ToastUpdateErr      string
+	// tray
+	TrayShow   string
+	TrayQuick  string
+	TrayToggle string
+	TrayLock   string
+	TrayQuit   string
 }
 
 var msgZH = Messages{
-	WindowTitle: "Suture",
 
-	StatusActive:     "运行中",
-	StatusStopped:    "已停止",
-	PeersConnected:   "已连接 %d 台设备",
-	SectionWorkspace: "工作区",
-	SectionSystem:    "系统",
-	NavTopology:      "屏幕与键鼠",
-	NavSuperHub:      "中转站",
-	NavClipboard:     "共享剪切板",
-	NavSettings:      "设置",
-	BtnStartSharing:  "启动共享",
-	BtnStopSharing:   "停止共享",
-	TipLockCursor:    "锁定光标在当前屏幕 (ScrollLock)",
-	TipUnlockCursor:  "解除光标锁定 (ScrollLock)",
-	TipDarkTheme:     "切换到深色模式",
-	TipLightTheme:    "切换到浅色模式",
-	TipSwitchLang:    "切换界面语言",
+	// main
+	Search:           `搜索剪贴板历史`,
+	Clear:            `清除`,
+	DevicesConnected: `%d 台设备已连接`,
+	DevicesNone:      `没有连接的设备`,
+	DevicesStopped:   `共享已停止`,
+	Settings:         `设置`,
+	Devices:          `设备`,
+	Back:             `返回剪贴板`,
+	FilterAll:        `全部`,
+	FilterText:       `文本`,
+	FilterLink:       `链接`,
+	FilterImage:      `图片`,
+	FilterFiles:      `文件`,
+	FilterHub:        `中转站`,
+	Today:            `今天`,
+	Yesterday:        `昨天`,
+	FromHere:         `来自本机`,
+	FromDevice:       `来自 %s`,
+	Copy:             `复制`,
+	Copied:           `已复制`,
+	Show:             `显示`,
+	Hide:             `隐藏`,
+	SecretMeta:       `疑似密码，已隐藏`,
+	ImageTitle:       `图片 %d × %d`,
+	ImageUnsized:     `图片`,
+	FilesTitle:       `%s 等 %d 个`,
+	Locate:           `定位`,
+	FoundCount:       `找到 %d 条。点“定位”可查看它前后复制过的内容`,
+	Located:          `已定位，上下是当时前后复制的内容`,
+	BackToResults:    `返回搜索结果`,
+	BackToTop:        `回到最新`,
+	NoMatch:          `没有匹配的记录`,
+	NoMatchHint:      `换个关键词试试，也可以搜设备名。`,
+	EmptyTitle:       `复制点什么吧`,
+	EmptyHint:        `在这台或已连接的设备上复制，内容会按时间排在这里。`,
+	EmptyKind:        `还没有这类内容`,
+	PinHub:           `放入中转站`,
+	OpenLink:         `打开链接`,
+	OpenFolder:       `打开所在文件夹`,
+	Delete:           `删除`,
+	ToastPinned:      `已放入中转站`,
+	ToastFail:        `没有成功：%s`,
+	ErrOffline:       `“%s”不在线，内容还没有传到本机`,
+	ErrGone:          `内容已不在本机`,
+	Fetching:         `正在取回 %s`,
+	FetchingItem:     `内容`,
 
-	TitleTopology:   "屏幕方位与键鼠共享",
-	TitleSuperHub:   "跨端中转站",
-	TitleClipboard:  "按需传输共享剪切板",
-	TitleSettings:   "偏好设置",
-	BadgeLocked:     "光标已锁定",
-	BadgePeerPort:   "对等互联 :%d",
-	BadgeConnected:  "已连接",
-	BadgeError:      "错误",
-	BadgeNotice:     "提示",
-	NoticeInput:     "输入后端提示：%s",
-	ToastStarted:    "Suture 共享服务已启动",
-	ToastStopped:    "Suture 共享服务已停止",
-	ToastStartFail:  "启动失败：%s",
-	ToastHostMode:   "已切换为主控端模式",
-	ToastClientMode: "已切换为受控端模式",
-	ToastConnecting: "正在连接到 %s",
+	// banners
+	InputError:     `键鼠共享不可用：%s`,
+	UpdateNew:      `新版本 %s`,
+	UpdateTitle:    `新版本 %s`,
+	UpdateSubtitle: `当前版本 %s`,
+	UpdateDownload: `前往下载`,
+	UpdateLater:    `稍后`,
+	ToastChecking:  `正在检查更新`,
+	ToastUpToDate:  `已是最新版本（%s）`,
+	ToastUpdateErr: `检查更新失败：%s`,
 
-	CardThisDevice:      "本机设备",
-	LabelIP:             "局域网 IP：%s",
-	BtnRoleHost:         "主控端",
-	BtnRoleClient:       "受控端",
-	PlaceholderHostAddr: "对端设备地址，例如 10.126.126.1:24800",
-	BtnConnect:          "连接",
-	LabelTLSFingerprint: "TLS 1.3 指纹：",
-	CardScreenArrange:   "屏幕方位编排",
-	HintScreenArrange:   "拖动屏幕方块自由排布，或点击下方方位按钮快速吸附",
-	LabelPositionDevice: "调整「%s」相对于「%s」的方位：",
-	BtnLeft:             "← 左侧",
-	BtnRight:            "→ 右侧",
-	BtnTop:              "↑ 上方",
-	BtnBottom:           "↓ 下方",
-	EmptyRemoteDevices:  "暂未连接远程设备。请在另一台 Windows 或 Linux 设备上启动 Suture。",
-	BadgeThisPC:         "本机",
-	BadgeOnline:         "在线",
-	BadgeOffline:        "离线",
-	CardConnectedPeers:  "已连接设备",
-	BtnDisconnect:       "断开",
-	CardKnownPeers:      "已配对设备（多环境自动重连）",
-	HintKnownPeers:      "笔记本在公司与家里切换时，自动按设备 ID 无感识别并重连，各自保留独立屏幕方位",
-	BadgeAutoConnect:    "自动重连",
-	BtnForgetPeer:       "取消配对",
-	CardLANDiscovery:    "局域网设备发现",
-	BtnScanLAN:          "立即扫描",
-	BadgeFoundCount:     "发现 %d 台",
-	HintLANListening:    "正在多网卡广播与组播探测局域网设备 (UDP 24801)...",
-	BtnConnectAsClient:  "连接设备",
-	RoleHostLabel:       "对等节点",
-	RoleClientLabel:     "对等节点",
+	// device panel and page
+	Collapse:         `收起`,
+	ThisDevice:       `本机`,
+	ConnectedLeft:    `已连接，在本机左侧`,
+	ConnectedRight:   `已连接，在本机右侧`,
+	ConnectedTop:     `已连接，在本机上方`,
+	ConnectedBottom:  `已连接，在本机下方`,
+	ConnectedPlain:   `已连接`,
+	OfflineAuto:      `离线，上线后自动连接`,
+	OfflineManual:    `离线`,
+	Controlling:      `正在控制`,
+	NoDevices:        `还没有设备`,
+	NoDevicesHint:    `在另一台电脑上打开 Suture，同一局域网内会自动出现。`,
+	ManageDevices:    `管理设备和屏幕位置`,
+	LockPointer:      `把指针锁定在本机`,
+	UnlockPointer:    `解除指针锁定`,
+	StartSharing:     `开始共享`,
+	StopSharing:      `停止共享`,
+	SharingOff:       `共享已停止，指针和剪贴板不会跨设备。`,
+	ToastStartFail:   `启动失败：%s`,
+	ScreenLayout:     `屏幕位置`,
+	ScreenLayoutHint: `按实际摆放拖动屏幕，指针会从相邻的边缘穿过去。`,
+	PlaceDevice:      `把“%s”放在本机的`,
+	Left:             `左侧`,
+	Right:            `右侧`,
+	Top:              `上方`,
+	Bottom:           `下方`,
+	MyDevices:        `我的设备`,
+	Disconnect:       `断开`,
+	Forget:           `忘记`,
+	Connect:          `连接`,
+	ToastConnecting:  `正在连接 %s`,
+	Nearby:           `附近发现`,
+	NearbyNone:       `正在查找同一局域网里的 Suture`,
+	Rescan:           `重新查找`,
+	ByAddress:        `按地址连接`,
+	AddressHint:      `例如 192.0.2.20`,
+	MyAddress:        `本机地址 %s`,
 
-	HubDropTitle:        "拖拽文件到此处加入中转站",
-	HubDropSubtitle:     "文件仅在另一端复制或拖出时才按需传输，零冗余带宽占用",
-	HubDropRelease:      "松开鼠标以置顶到中转站",
-	HubToastAddFail:     "添加文件失败：%s",
-	HubToastPinnedFiles: "已将 %d 个文件加入中转站",
-	HubPlaceholderNote:  "输入文本、命令或链接快速置顶到中转站...",
-	HubBtnPinText:       "置顶文本",
-	HubToastPinnedText:  "已将文本置顶到中转站",
-	HubBtnPinClipboard:  "从当前剪切板收入",
-	HubBtnOpenFolder:    "打开暂存目录",
-	HubSectionItems:     "中转站内容",
-	HubHintDragOut:      "可直接将卡片拖出到其他应用，或点击复制后粘贴",
-	HubEmptyTitle:       "中转站暂无内容",
-	HubEmptySubtitle:    "拖拽文件到上方区域、置顶文本，或在共享剪切板中点击「收入中转站」。",
-	HubBadgeReady:       "本地就绪",
-	HubBadgeFetching:    "传输中...",
-	HubBadgeLazy:        "按需待拉取",
-	HubLabelLocalPath:   "本地路径：%s",
-	HubLabelError:       "错误：%s",
-	HubBtnFetch:         "拉取",
-	HubBtnCopy:          "复制",
-	HubTipRemove:        "从中转站移除",
-	HubToastFetchFail:   "拉取失败：%s",
-	HubToastFetched:     "已拉取到本地暂存目录",
-	HubToastCopyFail:    "复制失败：%s",
-	HubToastCopied:      "已写入剪切板，可直接 Ctrl+V 粘贴",
+	// shelf
+	HubDrop:          `把文件拖到这里，其他设备马上能看到`,
+	HubDropRelease:   `松开即可放入`,
+	HubNote:          `写一段文字或粘贴链接，回车放入`,
+	HubFromClipboard: `放入当前剪贴板`,
+	HubOpenFolder:    `打开存放目录`,
+	HubEmpty:         `中转站是空的`,
+	HubEmptyHint:     `放在这里的内容会一直保留，可以直接拖到其他程序里。`,
+	HubFetch:         `取回本机`,
+	HubFetching:      `正在取回`,
+	HubReady:         `已在本机`,
+	HubRemote:        `用到时再取回`,
+	HubRemove:        `移出中转站`,
+	ToastFetched:     `已取回本机`,
 
-	ClipEngineTitle:      "按需传输引擎",
-	ClipBadgeZeroCopy:    "元数据零拷贝同步",
-	ClipEngineDesc:       "在一台设备上按下 Ctrl+C 时，Suture 仅同步轻量的 MIME 与文件清单元数据；仅当在目标设备按下 Ctrl+V 时才以局域网满速流式传输图片或文件。",
-	ClipSectionTransfers: "流式传输队列",
-	ClipBadgeCompleted:   "已完成",
-	ClipSectionHistory:   "剪切板同步记录",
-	ClipBadgeItemCount:   "%d 条记录",
-	ClipEmptyTitle:       "暂无剪切板同步记录",
-	ClipEmptySubtitle:    "在任意已连接设备上复制文字、截图或文件即可在此实时查看。",
-	ClipBadgeCached:      "已缓存",
-	ClipBadgeLazyOffer:   "待按需拉取",
-	ClipBtnApply:         "写入本机剪切板",
-	ClipBtnPinHub:        "收入中转站",
-	ClipToastApplyFail:   "写入失败：%s",
-	ClipToastApplied:     "已写入本机剪切板（按需传输就绪）",
-	ClipToastPinnedHub:   "已收入中转站",
+	// settings
+	CatShortcuts:          `快捷键`,
+	CatClipboard:          `剪贴板`,
+	CatConnection:         `连接`,
+	CatGeneral:            `通用`,
+	CatAbout:              `关于`,
+	DescShortcuts:         `点一下右侧，再按下新的组合键，Esc 取消。前两项在任何程序里都有效。`,
+	DescClipboardSaved:    `历史加密保存在这台电脑上，密钥在系统凭据库里。`,
+	DescClipboardMemory:   `历史只在 Suture 运行时保留，不写入磁盘。`,
+	DescClipboardFailed:   `历史没有保存到磁盘，退出后会清空。原因：%s`,
+	KeyOpen:               `打开剪贴板历史`,
+	KeyOpenHint:           `弹出小窗，光标直接在搜索框里`,
+	KeyLock:               `锁定或解除指针`,
+	KeyLockHint:           `锁定后指针不会跑到别的设备。可用 ScrollLock、Pause 或 F1–F12`,
+	KeyLocate:             `定位选中的记录`,
+	KeyLocateHint:         `在搜索结果和小窗里使用`,
+	KeyPress:              `请按下新按键`,
+	KeyNeedsMod:           `需要搭配 Ctrl、Alt 等修饰键`,
+	KeyLockOnly:           `只能用 ScrollLock、Pause 或 F1–F12`,
+	KeyTaken:              `这个组合键已被占用，换一个试试`,
+	KeyInUse:              `快捷键 %s 已被其他程序占用，可在设置里更换`,
+	Retention:             `保留时间`,
+	RetentionHint:         `到期自动删除`,
+	RetentionSession:      `仅本次运行`,
+	RetentionDays:         `%d 天`,
+	RetentionForever:      `一直保留`,
+	RetentionConfirmTitle: `不再把历史保存到磁盘？`,
+	RetentionConfirmText:  `已保存的历史文件会被删除，无法恢复。当前列表保留到退出为止，其中的图片会一并删除。`,
+	MaskSecrets:           `遮住疑似密码`,
+	MaskSecretsHint:       `点“显示”才看得到，搜索仍能找到`,
+	SyncClipboard:         `跨设备同步`,
+	SyncClipboardHint:     `在其他设备上直接粘贴`,
+	LazyTransfer:          `粘贴时才传输大内容`,
+	LazyTransferHint:      `图片和文件在用到时才占用网络`,
+	StagingDir:            `文件存放目录`,
+	StagingDirHint:        `从其他设备取回的文件放在这里`,
+	AutoClean:             `自动清理取回的文件`,
+	AutoCleanHint:         `启动时删除超过 24 小时的`,
+	ClearCache:            `清理`,
+	ToastCacheCleared:     `已清理取回的文件`,
+	ClearHistory:          `清空历史`,
+	ClearHistoryHint:      `中转站里的内容会保留`,
+	ClearAction:           `清空`,
+	ClearConfirmTitle:     `清空全部历史？`,
+	ClearConfirmText:      `%d 条记录会从这台电脑上删除，无法恢复。`,
+	Cancel:                `取消`,
+	ToastCleared:          `历史已清空`,
+	DeviceName:            `设备名称`,
+	DeviceNameHint:        `其他设备看到的名字`,
+	PairingPIN:            `配对 PIN`,
+	PairingPINHint:        `所有设备填一样的，留空则不需要`,
+	NotSet:                `未设置`,
+	ListenPort:            `监听端口`,
+	ListenPortHint:        `防火墙需要放行这个端口`,
+	ToastBadPort:          `端口要在 1 到 65535 之间`,
+	SwitchDelay:           `边缘切换延迟`,
+	SwitchDelayHint:       `指针在边缘停留多少毫秒才切换`,
+	Deadzone:              `角落防误触`,
+	DeadzoneHint:          `离屏幕角多少像素内不切换`,
+	UnifiedKeyboard:       `键盘跟随指针`,
+	UnifiedKeyboardHint:   `任何一台的键盘都输入到当前使用的屏幕`,
+	ToastSaved:            `已保存`,
+	Appearance:            `外观`,
+	ThemeSystem:           `跟随系统`,
+	ThemeLight:            `浅色`,
+	ThemeDark:             `深色`,
+	Language:              `语言`,
+	LangAuto:              `跟随系统`,
+	LoginStart:            `登录时启动`,
+	ToastLoginFail:        `没有设置成功：%s`,
+	CloseToTray:           `关闭窗口后留在托盘`,
+	CloseToTrayHint:       `关掉的话，关闭窗口就会退出 Suture`,
+	Version:               `版本`,
+	CheckUpdate:           `检查更新`,
+	Source:                `源代码`,
+	OpenRepo:              `打开 GitHub`,
+	DeviceID:              `设备标识`,
+	Fingerprint:           `TLS 指纹`,
 
-	SetSectionIdentity:      "设备信息",
-	SetLabelDeviceName:      "设备名称",
-	SetPlaceholderName:      "例如 Linux-主力机 或 Windows-台式机",
-	SetBtnSaveName:          "保存名称",
-	SetToastRenamed:         "设备已重命名为 %s",
-	SetLabelDeviceID:        "设备标识",
-	SetSectionNetwork:       "网络、安全与边缘切换",
-	SetLabelListenPort:      "监听端口",
-	SetBtnApplyPort:         "应用端口",
-	SetToastPortUpdated:     "监听端口已更新",
-	SetToastInvalidPort:     "端口号无效（1-65535）",
-	SetLabelPairingPIN:      "连接配对码",
-	SetPlaceholderPIN:       "留空则不校验，主控端与受控端需一致",
-	SetBtnApplyPIN:          "应用配对码",
-	SetToastPINUpdated:      "连接配对码已更新",
-	SetLabelDeadzone:        "角落防误触死区 (px)",
-	SetLabelSwitchDelay:     "边缘切换延迟 (ms)",
-	SetSwitchUnifiedKbd:     "全局键盘跟随（任意设备键盘均输入到当前点击/活跃的屏幕）",
-	SetBtnApply:             "应用",
-	SetToastDeadzone:        "角落死区已更新",
-	SetToastSwitchDelay:     "边缘切换延迟已更新",
-	SetHintDeadzone:         "防止光标移动到屏幕四角按钮时误切换设备",
-	SetHintSwitchDelay:      "设为 0 表示到达边缘立即切换",
-	SetSectionClipboard:     "剪切板与文件暂存",
-	SetSwitchEnableClip:     "启用跨设备共享剪切板",
-	SetSwitchLazyTransfer:   "启用按需延迟传输（仅在 Ctrl+V 时传输图片与文件）",
-	SetSwitchAutoClean:      "启动时自动清理超过 24 小时的暂存文件",
-	SetLabelStagingDir:      "文件暂存目录",
-	SetBtnSavePath:          "保存目录",
-	SetBtnClearCache:        "清空暂存缓存",
-	SetToastStagingSaved:    "文件暂存目录已更新",
-	SetToastCacheCleared:    "已清空暂存目录缓存",
-	SetSectionAppearance:    "外观、托盘与语言",
-	SetSwitchDarkMode:       "深色模式",
-	SetSwitchMinimizeToTray: "关闭窗口时最小化到系统托盘",
-	SetSwitchAutoStartLogin: "开机自动启动 Suture",
-	SetToastAutoStartFail:   "设置开机自启失败：%s",
-	SetLabelLanguage:        "界面语言",
-	SetLangAuto:             "跟随系统",
-	SetLangZh:               "简体中文",
-	SetLangEn:               "English",
+	// quick window
+	QuickChoose:   `选择`,
+	QuickCopy:     `复制并关闭`,
+	QuickLocate:   `定位`,
+	QuickClose:    `关闭`,
+	QuickFetching: `正在取回内容`,
 
-	TrayShowWindow:    "显示 Suture 主窗口",
-	TrayToggleSharing: "启动 / 停止共享",
-	TrayToggleLock:    "锁定 / 解锁光标",
-	TrayQuit:          "退出 Suture",
-
-	UpdateBadgeNew:      "发现新版本 %s",
-	UpdateModalTitle:    "发现新版本 %s",
-	UpdateModalSubtitle: "当前版本 %s → 最新版本 %s",
-	UpdateBtnDownload:   "前往下载更新",
-	UpdateBtnLater:      "稍后提醒",
-	SetSectionAbout:     "关于与版本更新",
-	SetLabelVersion:     "当前版本",
-	SetBtnCheckUpdate:   "检查更新",
-	SetBtnOpenRepo:      "打开 GitHub 仓库",
-	ToastCheckingUpdate: "正在检查 GitHub 最新版本...",
-	ToastUpToDate:       "当前已是最新版本 (%s)",
-	ToastUpdateFound:    "发现新版本 %s，可查看更新日志",
-	ToastUpdateErr:      "检查更新失败：%s",
+	// tray
+	TrayShow:   `显示 Suture`,
+	TrayQuick:  `剪贴板历史小窗`,
+	TrayToggle: `开始或停止共享`,
+	TrayLock:   `锁定或解除指针`,
+	TrayQuit:   `退出 Suture`,
 }
 
 var msgEN = Messages{
-	WindowTitle: "Suture",
 
-	StatusActive:     "Active",
-	StatusStopped:    "Stopped",
-	PeersConnected:   "%d peer(s) connected",
-	SectionWorkspace: "Workspace",
-	SectionSystem:    "System",
-	NavTopology:      "Screens & KVM",
-	NavSuperHub:      "SuperHub",
-	NavClipboard:     "Clipboard Sync",
-	NavSettings:      "Settings",
-	BtnStartSharing:  "Start Sharing",
-	BtnStopSharing:   "Stop Sharing",
-	TipLockCursor:    "Lock cursor to current screen (ScrollLock)",
-	TipUnlockCursor:  "Unlock cursor (ScrollLock)",
-	TipDarkTheme:     "Switch to Dark Theme",
-	TipLightTheme:    "Switch to Light Theme",
-	TipSwitchLang:    "Switch Language",
+	// main
+	Search:           `Search clipboard history`,
+	Clear:            `Clear`,
+	DevicesConnected: `%d connected`,
+	DevicesNone:      `No devices connected`,
+	DevicesStopped:   `Sharing is off`,
+	Settings:         `Settings`,
+	Devices:          `Devices`,
+	Back:             `Back to clipboard`,
+	FilterAll:        `All`,
+	FilterText:       `Text`,
+	FilterLink:       `Links`,
+	FilterImage:      `Images`,
+	FilterFiles:      `Files`,
+	FilterHub:        `Shelf`,
+	Today:            `Today`,
+	Yesterday:        `Yesterday`,
+	FromHere:         `This device`,
+	FromDevice:       `%s`,
+	Copy:             `Copy`,
+	Copied:           `Copied`,
+	Show:             `Show`,
+	Hide:             `Hide`,
+	SecretMeta:       `Likely a password, hidden`,
+	ImageTitle:       `Image %d × %d`,
+	ImageUnsized:     `Image`,
+	FilesTitle:       `%s, %d files`,
+	Locate:           `Locate`,
+	FoundCount:       `%d found. Locate shows what was copied around a result`,
+	Located:          `Shown in the timeline, with what was copied around it`,
+	BackToResults:    `Back to results`,
+	BackToTop:        `Back to newest`,
+	NoMatch:          `Nothing matches`,
+	NoMatchHint:      `Try other words, or a device's name.`,
+	EmptyTitle:       `Copy something`,
+	EmptyHint:        `What you copy here or on a connected device appears here, newest first.`,
+	EmptyKind:        `None of these yet`,
+	PinHub:           `Put on the shelf`,
+	OpenLink:         `Open link`,
+	OpenFolder:       `Show in folder`,
+	Delete:           `Delete`,
+	ToastPinned:      `Put on the shelf`,
+	ToastFail:        `That didn't work: %s`,
+	ErrOffline:       `%s is offline, and this was never downloaded`,
+	ErrGone:          `The content is no longer on this device`,
+	Fetching:         `Downloading %s`,
+	FetchingItem:     `content`,
 
-	TitleTopology:   "Screens & KVM Topology",
-	TitleSuperHub:   "Cross-Device SuperHub",
-	TitleClipboard:  "Lazy Transfer Clipboard",
-	TitleSettings:   "Settings",
-	BadgeLocked:     "Cursor Locked",
-	BadgePeerPort:   "P2P :%d",
-	BadgeConnected:  "Connected",
-	BadgeError:      "Error",
-	BadgeNotice:     "Notice",
-	NoticeInput:     "Input backend notice: %s",
-	ToastStarted:    "Suture sharing started",
-	ToastStopped:    "Suture sharing stopped",
-	ToastStartFail:  "Start failed: %s",
-	ToastHostMode:   "Switched to Host mode",
-	ToastClientMode: "Switched to Client mode",
-	ToastConnecting: "Connecting to %s",
+	// banners
+	InputError:     `Mouse and keyboard sharing is unavailable: %s`,
+	UpdateNew:      `%s available`,
+	UpdateTitle:    `Version %s is available`,
+	UpdateSubtitle: `You have %s`,
+	UpdateDownload: `Download`,
+	UpdateLater:    `Later`,
+	ToastChecking:  `Checking for updates`,
+	ToastUpToDate:  `You have the latest version (%s)`,
+	ToastUpdateErr: `Could not check for updates: %s`,
 
-	CardThisDevice:      "This Device",
-	LabelIP:             "LAN IP: %s",
-	BtnRoleHost:         "Host",
-	BtnRoleClient:       "Client",
-	PlaceholderHostAddr: "Peer IP:Port (e.g. 10.126.126.1:24800)",
-	BtnConnect:          "Connect",
-	LabelTLSFingerprint: "TLS 1.3 Fingerprint:",
-	CardScreenArrange:   "Screen Arrangement",
-	HintScreenArrange:   "Drag screens directly to arrange, or snap using the direction buttons below",
-	LabelPositionDevice: "Position \"%s\" relative to \"%s\":",
-	BtnLeft:             "← Left",
-	BtnRight:            "→ Right",
-	BtnTop:              "↑ Top",
-	BtnBottom:           "↓ Bottom",
-	EmptyRemoteDevices:  "No remote devices connected yet. Start Suture on your Windows or Linux peer.",
-	BadgeThisPC:         "This PC",
-	BadgeOnline:         "Online",
-	BadgeOffline:        "Offline",
-	CardConnectedPeers:  "Connected Peers",
-	BtnDisconnect:       "Disconnect",
-	CardKnownPeers:      "Paired Devices (Multi-Location Auto-Connect)",
-	HintKnownPeers:      "Carry your laptop between Office and Home — Suture auto-connects by Device ID and keeps each desk's layout separate",
-	BadgeAutoConnect:    "Auto-Connect",
-	BtnForgetPeer:       "Forget",
-	CardLANDiscovery:    "LAN Auto-Discovery",
-	BtnScanLAN:          "Scan Now",
-	BadgeFoundCount:     "%d found",
-	HintLANListening:    "Probing all LAN subnets & multicast for Suture peers (UDP 24801)...",
-	BtnConnectAsClient:  "Connect",
-	RoleHostLabel:       "Peer",
-	RoleClientLabel:     "Peer",
+	// device panel and page
+	Collapse:         `Collapse`,
+	ThisDevice:       `This device`,
+	ConnectedLeft:    `Connected, to the left`,
+	ConnectedRight:   `Connected, to the right`,
+	ConnectedTop:     `Connected, above`,
+	ConnectedBottom:  `Connected, below`,
+	ConnectedPlain:   `Connected`,
+	OfflineAuto:      `Offline, connects when it is back`,
+	OfflineManual:    `Offline`,
+	Controlling:      `In control`,
+	NoDevices:        `No devices yet`,
+	NoDevicesHint:    `Open Suture on another computer on this network and it shows up here.`,
+	ManageDevices:    `Manage devices and screens`,
+	LockPointer:      `Lock the pointer here`,
+	UnlockPointer:    `Unlock the pointer`,
+	StartSharing:     `Start sharing`,
+	StopSharing:      `Stop sharing`,
+	SharingOff:       `Sharing is off: the pointer and clipboard stay on this device.`,
+	ToastStartFail:   `Could not start: %s`,
+	ScreenLayout:     `Screens`,
+	ScreenLayoutHint: `Drag the screens to match your desk. The pointer crosses where they touch.`,
+	PlaceDevice:      `Put %s`,
+	Left:             `Left`,
+	Right:            `Right`,
+	Top:              `Above`,
+	Bottom:           `Below`,
+	MyDevices:        `My devices`,
+	Disconnect:       `Disconnect`,
+	Forget:           `Forget`,
+	Connect:          `Connect`,
+	ToastConnecting:  `Connecting to %s`,
+	Nearby:           `Nearby`,
+	NearbyNone:       `Looking for Suture on this network`,
+	Rescan:           `Look again`,
+	ByAddress:        `Connect by address`,
+	AddressHint:      `Such as 192.0.2.20`,
+	MyAddress:        `This device: %s`,
 
-	HubDropTitle:        "Drag & Drop Files Into SuperHub",
-	HubDropSubtitle:     "Files stay on this device until another device drags or copies them — zero wasted bandwidth",
-	HubDropRelease:      "Release to pin to SuperHub",
-	HubToastAddFail:     "Failed to add files: %s",
-	HubToastPinnedFiles: "Pinned %d file(s) to SuperHub",
-	HubPlaceholderNote:  "Pin a quick note, command, or URL to SuperHub...",
-	HubBtnPinText:       "Pin Text",
-	HubToastPinnedText:  "Pinned text to SuperHub",
-	HubBtnPinClipboard:  "Capture Clipboard",
-	HubBtnOpenFolder:    "Open Staging Folder",
-	HubSectionItems:     "Shared Staging Items",
-	HubHintDragOut:      "Drag any card directly into another app, or click Copy to paste",
-	HubEmptyTitle:       "SuperHub is empty",
-	HubEmptySubtitle:    "Drop files above, pin text, or pin any item from Clipboard Sync.",
-	HubBadgeReady:       "Ready Locally",
-	HubBadgeFetching:    "Fetching...",
-	HubBadgeLazy:        "On-Demand",
-	HubLabelLocalPath:   "Local path: %s",
-	HubLabelError:       "Error: %s",
-	HubBtnFetch:         "Fetch",
-	HubBtnCopy:          "Copy",
-	HubTipRemove:        "Remove from SuperHub",
-	HubToastFetchFail:   "Fetch failed: %s",
-	HubToastFetched:     "Fetched to local staging directory",
-	HubToastCopyFail:    "Copy failed: %s",
-	HubToastCopied:      "Copied to clipboard — ready to Ctrl+V",
+	// shelf
+	HubDrop:          `Drop files here and your other devices see them at once`,
+	HubDropRelease:   `Release to add`,
+	HubNote:          `Type some text or paste a link, then press Enter`,
+	HubFromClipboard: `Add the clipboard`,
+	HubOpenFolder:    `Open the folder`,
+	HubEmpty:         `The shelf is empty`,
+	HubEmptyHint:     `What you put here stays, and can be dragged into other apps.`,
+	HubFetch:         `Download`,
+	HubFetching:      `Downloading`,
+	HubReady:         `On this device`,
+	HubRemote:        `Downloaded when used`,
+	HubRemove:        `Remove`,
+	ToastFetched:     `Downloaded`,
 
-	ClipEngineTitle:      "Lazy Transfer Engine",
-	ClipBadgeZeroCopy:    "Zero-Copy Metadata Sync",
-	ClipEngineDesc:       "When you press Ctrl+C on one OS, Suture broadcasts only MIME headers & file metadata. Images and files stream at full LAN speed only when you press Ctrl+V on the target OS.",
-	ClipSectionTransfers: "Streaming Transfers",
-	ClipBadgeCompleted:   "Completed",
-	ClipSectionHistory:   "Clipboard Offer History",
-	ClipBadgeItemCount:   "%d item(s)",
-	ClipEmptyTitle:       "No clipboard offers yet",
-	ClipEmptySubtitle:    "Copy text, an image, or a file on any connected device to see it appear here.",
-	ClipBadgeCached:      "Cached",
-	ClipBadgeLazyOffer:   "Lazy Offer",
-	ClipBtnApply:         "Apply to Clipboard",
-	ClipBtnPinHub:        "Pin to SuperHub",
-	ClipToastApplyFail:   "Apply failed: %s",
-	ClipToastApplied:     "Applied to clipboard (Lazy Transfer ready)",
-	ClipToastPinnedHub:   "Pinned to SuperHub",
+	// settings
+	CatShortcuts:          `Shortcuts`,
+	CatClipboard:          `Clipboard`,
+	CatConnection:         `Connection`,
+	CatGeneral:            `General`,
+	CatAbout:              `About`,
+	DescShortcuts:         `Click a shortcut, then press the new keys; Esc cancels. The first two work in every app.`,
+	DescClipboardSaved:    `History is encrypted on this computer, with its key in the system's credential store.`,
+	DescClipboardMemory:   `History lasts while Suture runs and is not written to disk.`,
+	DescClipboardFailed:   `History is not being saved and is lost when you quit. Reason: %s`,
+	KeyOpen:               `Open clipboard history`,
+	KeyOpenHint:           `A small window, ready to search`,
+	KeyLock:               `Lock or unlock the pointer`,
+	KeyLockHint:           `Locked, it stays on this device. ScrollLock, Pause or F1–F12`,
+	KeyLocate:             `Locate the chosen result`,
+	KeyLocateHint:         `In search results and the small window`,
+	KeyPress:              `Press the new keys`,
+	KeyNeedsMod:           `Add Ctrl, Alt or another modifier`,
+	KeyLockOnly:           `Use ScrollLock, Pause or F1–F12`,
+	KeyTaken:              `Those keys are taken; try others`,
+	KeyInUse:              `%s is taken by another app; change it in Settings`,
+	Retention:             `Keep history`,
+	RetentionHint:         `Older items are deleted`,
+	RetentionSession:      `Until I quit`,
+	RetentionDays:         `%d days`,
+	RetentionForever:      `Always`,
+	RetentionConfirmTitle: `Stop saving history to disk?`,
+	RetentionConfirmText:  `The saved history is deleted and cannot be recovered. This list stays until you quit, without its images.`,
+	MaskSecrets:           `Hide likely passwords`,
+	MaskSecretsHint:       `Shown on request; search still finds them`,
+	SyncClipboard:         `Sync across devices`,
+	SyncClipboardHint:     `Paste on your other devices`,
+	LazyTransfer:          `Send large content when pasted`,
+	LazyTransferHint:      `Images and files use the network only when needed`,
+	StagingDir:            `Folder for received files`,
+	StagingDirHint:        `Files from other devices land here`,
+	AutoClean:             `Clean up received files`,
+	AutoCleanHint:         `On start, those older than 24 hours`,
+	ClearCache:            `Clean up`,
+	ToastCacheCleared:     `Received files removed`,
+	ClearHistory:          `Clear history`,
+	ClearHistoryHint:      `The shelf is kept`,
+	ClearAction:           `Clear`,
+	ClearConfirmTitle:     `Clear all history?`,
+	ClearConfirmText:      `%d items are deleted from this computer and cannot be recovered.`,
+	Cancel:                `Cancel`,
+	ToastCleared:          `History cleared`,
+	DeviceName:            `Device name`,
+	DeviceNameHint:        `What other devices see`,
+	PairingPIN:            `Pairing PIN`,
+	PairingPINHint:        `The same on every device; empty for none`,
+	NotSet:                `Not set`,
+	ListenPort:            `Port`,
+	ListenPortHint:        `Allow it through your firewall`,
+	ToastBadPort:          `The port must be 1 to 65535`,
+	SwitchDelay:           `Edge delay`,
+	SwitchDelayHint:       `Milliseconds at the edge before crossing`,
+	Deadzone:              `Corner guard`,
+	DeadzoneHint:          `Pixels from a corner that never cross`,
+	UnifiedKeyboard:       `Keyboard follows the pointer`,
+	UnifiedKeyboardHint:   `Any device's keyboard types on the screen in use`,
+	ToastSaved:            `Saved`,
+	Appearance:            `Appearance`,
+	ThemeSystem:           `System`,
+	ThemeLight:            `Light`,
+	ThemeDark:             `Dark`,
+	Language:              `Language`,
+	LangAuto:              `System`,
+	LoginStart:            `Start at login`,
+	ToastLoginFail:        `Could not change it: %s`,
+	CloseToTray:           `Keep running in the tray`,
+	CloseToTrayHint:       `Otherwise closing the window quits Suture`,
+	Version:               `Version`,
+	CheckUpdate:           `Check for updates`,
+	Source:                `Source code`,
+	OpenRepo:              `Open GitHub`,
+	DeviceID:              `Device ID`,
+	Fingerprint:           `TLS fingerprint`,
 
-	SetSectionIdentity:      "Device Identity",
-	SetLabelDeviceName:      "Device Name",
-	SetPlaceholderName:      "e.g. Linux-Workstation or Windows-Desktop",
-	SetBtnSaveName:          "Save Name",
-	SetToastRenamed:         "Device renamed to %s",
-	SetLabelDeviceID:        "Device ID",
-	SetSectionNetwork:       "Network, Security & Screen Switching",
-	SetLabelListenPort:      "Listen Port",
-	SetBtnApplyPort:         "Apply Port",
-	SetToastPortUpdated:     "Updated listen port",
-	SetToastInvalidPort:     "Invalid port number (1-65535)",
-	SetLabelPairingPIN:      "Pairing PIN",
-	SetPlaceholderPIN:       "Optional; leave blank to disable PIN check",
-	SetBtnApplyPIN:          "Apply PIN",
-	SetToastPINUpdated:      "Pairing PIN updated",
-	SetLabelDeadzone:        "Corner Deadzone (px)",
-	SetLabelSwitchDelay:     "Switch Delay (ms)",
-	SetSwitchUnifiedKbd:     "Unified Keyboard (Route any device's keyboard to the active screen)",
-	SetBtnApply:             "Apply",
-	SetToastDeadzone:        "Updated corner deadzone",
-	SetToastSwitchDelay:     "Updated edge switch delay",
-	SetHintDeadzone:         "Prevents accidental screen switches at screen corners",
-	SetHintSwitchDelay:      "Set 0 for instant edge switching",
-	SetSectionClipboard:     "Clipboard & File Staging",
-	SetSwitchEnableClip:     "Enable Shared Clipboard Sync",
-	SetSwitchLazyTransfer:   "Lazy Transfer (Only stream images & files on Ctrl+V)",
-	SetSwitchAutoClean:      "Auto-clean staging files older than 24 hours on startup",
-	SetLabelStagingDir:      "File Staging Directory",
-	SetBtnSavePath:          "Save Path",
-	SetBtnClearCache:        "Clear Cache",
-	SetToastStagingSaved:    "Updated staging directory",
-	SetToastCacheCleared:    "Cleared staging directory cache",
-	SetSectionAppearance:    "Appearance, Tray & Language",
-	SetSwitchDarkMode:       "Dark Mode",
-	SetSwitchMinimizeToTray: "Minimize to system tray when closing window",
-	SetSwitchAutoStartLogin: "Launch Suture automatically at system login",
-	SetToastAutoStartFail:   "Failed to update autostart: %s",
-	SetLabelLanguage:        "Language",
-	SetLangAuto:             "Follow System",
-	SetLangZh:               "简体中文",
-	SetLangEn:               "English",
+	// quick window
+	QuickChoose:   `Choose`,
+	QuickCopy:     `Copy and close`,
+	QuickLocate:   `Locate`,
+	QuickClose:    `Close`,
+	QuickFetching: `Downloading`,
 
-	TrayShowWindow:    "Show Suture Window",
-	TrayToggleSharing: "Start / Stop Sharing",
-	TrayToggleLock:    "Lock / Unlock Cursor",
-	TrayQuit:          "Quit Suture",
-
-	UpdateBadgeNew:      "Update %s",
-	UpdateModalTitle:    "New Version Available: %s",
-	UpdateModalSubtitle: "Current %s → Latest %s",
-	UpdateBtnDownload:   "Open Release Page",
-	UpdateBtnLater:      "Later",
-	SetSectionAbout:     "About & Updates",
-	SetLabelVersion:     "Current Version",
-	SetBtnCheckUpdate:   "Check for Updates",
-	SetBtnOpenRepo:      "Open GitHub Repo",
-	ToastCheckingUpdate: "Checking GitHub for updates...",
-	ToastUpToDate:       "You are up to date (%s)",
-	ToastUpdateFound:    "Update %s is available!",
-	ToastUpdateErr:      "Update check failed: %s",
+	// tray
+	TrayShow:   `Show Suture`,
+	TrayQuick:  `Quick clipboard history`,
+	TrayToggle: `Start or stop sharing`,
+	TrayLock:   `Lock or unlock the pointer`,
+	TrayQuit:   `Quit Suture`,
 }
 
 func isChineseLocale(locale string) bool {
-	l := strings.ToLower(strings.TrimSpace(locale))
-	return strings.HasPrefix(l, "zh")
-}
-
-func (a *App) effectiveLocale() string {
-	if a.langChoice != "" {
-		return a.langChoice
-	}
-	if a.systemLocale != "" {
-		return a.systemLocale
-	}
-	return "en"
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
 }
 
 func (a *App) isChinese() bool {
-	return isChineseLocale(a.effectiveLocale())
+	if a.langChoice != "" {
+		return isChineseLocale(a.langChoice)
+	}
+	return isChineseLocale(a.systemLocale)
 }
 
-func (a *App) tr(_ *ui.Context) *Messages {
+func (a *App) tr() *Messages {
 	if a.isChinese() {
 		return &msgZH
 	}
 	return &msgEN
 }
 
-func (a *App) trCurrent() *Messages {
-	if a.isChinese() {
-		return &msgZH
-	}
-	return &msgEN
-}
-
-func fmtMsg(format string, args ...any) string {
-	return fmt.Sprintf(format, args...)
-}
+func fmtMsg(format string, args ...any) string { return fmt.Sprintf(format, args...) }

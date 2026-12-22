@@ -1,6 +1,8 @@
 package clipboard
 
 import (
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -45,6 +47,7 @@ func (b *MyGoBridge) captureLocalClipboard() {
 	if err != nil {
 		return
 	}
+	concealed := isConcealed(mygo.Clipboard.AvailableFormats())
 	formats := make(map[string][]byte)
 	var filePaths []string
 	seenPath := make(map[string]bool)
@@ -68,7 +71,51 @@ func (b *MyGoBridge) captureLocalClipboard() {
 		formats[string(f)] = raw
 	}
 
+	if concealed {
+		b.mgr.PublishUnrecorded(formats, filePaths)
+		return
+	}
 	b.mgr.PublishLocalData(formats, filePaths)
+}
+
+// isConcealed reports whether an app, such as a password manager, marked the
+// clipboard as content that clipboard histories must not keep.
+func isConcealed(formats []string) bool {
+	for _, f := range formats {
+		switch strings.ToLower(f) {
+		case "excludeclipboardcontentfrommonitorprocessing", "org.nspasteboard.concealedtype", "x-kde-passwordmanagerhint":
+			return true
+		}
+	}
+	return false
+}
+
+// WriteAgain puts content of the history back on the system clipboard and
+// offers it to peers, without recording it a second time.
+func (b *MyGoBridge) WriteAgain(formats map[string][]byte, paths []string) error {
+	var data transfer.Data
+	if len(paths) > 0 {
+		d, err := transfer.FileData(paths...)
+		if err != nil {
+			return err
+		}
+		data = d
+	} else {
+		var reps []transfer.Representation
+		for f, raw := range formats {
+			reps = append(reps, transfer.Bytes(transfer.Format(f), raw))
+		}
+		if len(reps) == 0 {
+			return errors.New("clipboard: nothing to copy")
+		}
+		data = transfer.New(transfer.NewItem(reps...))
+	}
+	b.mgr.SuppressLocalCapture(800 * time.Millisecond)
+	if err := mygo.Clipboard.Write(data); err != nil {
+		return err
+	}
+	b.mgr.PublishUnrecorded(formats, paths)
+	return nil
 }
 
 // ApplyRemoteOffer writes a peer's ClipOffer to the local OS clipboard using

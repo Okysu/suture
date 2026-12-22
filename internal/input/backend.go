@@ -75,3 +75,9 @@ type Backend interface {
 	// Close releases all OS resources.
 	Close() error
 }
+
+// IdleHider is implemented by backends that can hide the pointer while no peer
+// is on this screen. Using the local mouse must bring the pointer back.
+type IdleHider interface {
+	SetIdleHidden(hidden bool) error
+}

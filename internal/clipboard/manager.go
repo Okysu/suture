@@ -52,6 +52,11 @@ type TransportHooks struct {
 	SendError      func(targetDeviceID string, clipErr protocol.ClipError) error
 	OnRemoteOffer  func(offer protocol.ClipOffer)
 	OnStateChanged func()
+	// OnRecord hears of each copy that belongs in the history.
+	OnRecord func(entry HistoryEntry)
+	// OnFetched hears of remote content that arrived: a format's bytes, or the
+	// paths of downloaded files.
+	OnFetched func(offerID, format string, data []byte, paths []string)
 }
 
 type pendingFetch struct {
@@ -228,6 +233,16 @@ func collectLocalFiles(paths []string) (metas []protocol.FileMeta, flatPaths []s
 // PublishLocalData registers a newly copied local clipboard payload (text/images/files/folders)
 // and broadcasts a lightweight ClipOffer to all connected peers.
 func (m *Manager) PublishLocalData(formats map[string][]byte, filePaths []string) (protocol.ClipOffer, bool) {
+	return m.publish(formats, filePaths, false)
+}
+
+// PublishUnrecorded offers content to peers without adding it to anyone's
+// history: an entry copied again, or a password marked as confidential.
+func (m *Manager) PublishUnrecorded(formats map[string][]byte, filePaths []string) (protocol.ClipOffer, bool) {
+	return m.publish(formats, filePaths, true)
+}
+
+func (m *Manager) publish(formats map[string][]byte, filePaths []string, unrecorded bool) (protocol.ClipOffer, bool) {
 	if len(formats) == 0 && len(filePaths) == 0 {
 		return protocol.ClipOffer{}, false
 	}
@@ -276,7 +291,7 @@ func (m *Manager) PublishLocalData(formats map[string][]byte, filePaths []string
 	hash := hex.EncodeToString(hasher.Sum(nil))
 
 	m.mu.Lock()
-	if hash == m.lastLocalHash {
+	if hash == m.lastLocalHash && !unrecorded {
 		m.mu.Unlock()
 		return protocol.ClipOffer{}, false
 	}
@@ -292,6 +307,7 @@ func (m *Manager) PublishLocalData(formats map[string][]byte, filePaths []string
 		TotalSize:    totalSize,
 		PreviewText:  preview,
 		Files:        filesMeta,
+		Unrecorded:   unrecorded,
 	}
 
 	// Only inline tiny plain text below MaxInlineBytes; images and files ALWAYS use Lazy Transfer.
@@ -321,8 +337,12 @@ func (m *Manager) PublishLocalData(formats map[string][]byte, filePaths []string
 	if len(m.localOffers) > 20 {
 		m.evictOldLocalOffersLocked()
 	}
+	record := *entry
 	m.mu.Unlock()
 
+	if m.hooks.OnRecord != nil && !unrecorded {
+		m.hooks.OnRecord(record)
+	}
 	if m.hooks.BroadcastOffer != nil {
 		m.hooks.BroadcastOffer(offer)
 	}
@@ -350,8 +370,12 @@ func (m *Manager) HandleRemoteOffer(offer protocol.ClipOffer) {
 	}
 	m.remoteOffers[offer.OfferID] = entry
 	m.prependHistoryLocked(entry)
+	record := *entry
 	m.mu.Unlock()
 
+	if m.hooks.OnRecord != nil && !offer.Unrecorded {
+		m.hooks.OnRecord(record)
+	}
 	if m.hooks.OnRemoteOffer != nil {
 		m.hooks.OnRemoteOffer(offer)
 	}
@@ -413,6 +437,9 @@ func (m *Manager) FetchFormat(offerID, format string) ([]byte, error) {
 		e.Fetched = true
 	}
 	m.mu.Unlock()
+	if m.hooks.OnFetched != nil {
+		m.hooks.OnFetched(offerID, format, data, nil)
+	}
 	if m.hooks.OnStateChanged != nil {
 		m.hooks.OnStateChanged()
 	}
@@ -490,6 +517,9 @@ func (m *Manager) FetchFiles(offerID string) ([]string, error) {
 		e.Fetched = true
 	}
 	m.mu.Unlock()
+	if m.hooks.OnFetched != nil {
+		m.hooks.OnFetched(offerID, "", nil, topPaths)
+	}
 	if m.hooks.OnStateChanged != nil {
 		m.hooks.OnStateChanged()
 	}
@@ -862,6 +892,25 @@ func URIListToPaths(data []byte) []string {
 		paths = append(paths, filepath.FromSlash(p))
 	}
 	return paths
+}
+
+// CachedFormats returns the formats of an offer whose bytes are here already.
+func (m *Manager) CachedFormats(offerID string) map[string][]byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := map[string][]byte(nil)
+	if loc, ok := m.localOffers[offerID]; ok {
+		src = loc.formats
+	} else if e, ok := m.remoteOffers[offerID]; ok {
+		src = e.LocalData
+	}
+	out := make(map[string][]byte, len(src))
+	for f, b := range src {
+		if f != "text/uri-list" && f != "application/x-mygo-file-list" {
+			out[f] = b
+		}
+	}
+	return out
 }
 
 func randomID() string {

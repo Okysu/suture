@@ -2,6 +2,22 @@
 
 All notable changes to **Suture** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Clipboard history** is now what the app opens on: text, links, images and files copied here or on connected devices, by day. It is kept for 30 days, encrypted, with its key in the system credential store; Settings changes how long, or keeps it in memory only.
+- **Search and locate**: "Locate" on a result shows it in the full timeline, among what was copied before and after it.
+- **Quick window**: `Alt+Shift+V` opens the history over any app; `Enter` copies and closes.
+- **Configurable shortcuts** for opening the history, locking the pointer and locating a result.
+- Likely passwords are hidden until shown, and copies that password managers mark as private are not recorded.
+- Appearance can follow the system.
+
+### Changed
+- **New layout**: devices moved to a panel beside the history that can be collapsed, with their own page for arranging screens and connecting; the SuperHub is a tab of the history; settings are grouped by topic.
+
+### Fixed
+- **Linux pointer stayed visible** on a machine that is only controlled by others (X11): it is hidden while the pointer is on another screen, and comes back as soon as a local mouse moves.
+
 ## [v0.1.3] - 2026-12-18
 
 ### Fixed
@@ -15,7 +31,7 @@ All notable changes to **Suture** will be documented in this file.
 
 ### Changed
 - Custom title bar on all platforms (no system title bar); the header row drags the window.
-- macOS now asks for Accessibility & Input Monitoring permission and shows a notice when it is missing.
+- macOS now needs Accessibility & Input Monitoring permission (System Settings → Privacy & Security) and shows a notice when it is missing.
 - Dev builds also produce `Suture.app` zips for macOS testers.
 
 ## [v0.1.0] - 2026-12-18

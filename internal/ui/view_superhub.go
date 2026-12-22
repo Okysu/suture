@@ -1,16 +1,14 @@
 package ui
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/action"
-	"github.com/lobehub/lobe-mygo/pkg/display"
 	"github.com/lobehub/lobe-mygo/pkg/feedback"
-	"github.com/lobehub/lobe-mygo/pkg/field"
-	"github.com/lobehub/lobe-mygo/pkg/layout"
 	"github.com/lobehub/lobe-mygo/pkg/lucide"
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 
@@ -18,209 +16,203 @@ import (
 	"github.com/okysu/suture/internal/engine"
 )
 
-func (a *App) buildSuperHubView(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
-	m := a.tr(c)
-
-	// 1. Native OS Drag-and-Drop Zone
-	dropZone := ui.Column(c).FillWidth().Padding(24).Radius(12).
-		Background(tk.BgLayout).Border(1.5, tk.Border).
-		AlignItems(ui.Center).Justify(ui.Center).Gap(8)
-
-	isHover := dropZone.FileDragOver()
-	if isHover {
-		dropZone.Border(2, tk.Primary)
+// buildShelf is the SuperHub: things put aside, on every device at once.
+func (a *App) buildShelf(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
+	m := a.tr()
+	page := ui.Column(c).Key("shelf").FillWidth().Grow(1).MinHeight(0)
+	over := page.FileDragOver()
+	if files := page.DroppedFiles(); len(files) > 0 {
+		a.background(func() error {
+			_, err := a.eng.SuperHub().AddLocalFiles(files)
+			return err
+		}, a.pinned)
 	}
-
-	dropZone.Children(func() {
-		ui.Text(c, m.HubDropTitle).Bold().FontSize(15).TextColor(tk.Text)
-		ui.Text(c, m.HubDropSubtitle).FontSize(12).TextColor(tk.TextSecondary)
-		if isHover {
-			display.Tag(c, m.HubDropRelease, display.TagProps{Color: display.TagInfo})
-		}
-	})
-
-	if dropped := dropZone.DroppedFiles(); len(dropped) > 0 {
-		if _, err := a.eng.SuperHub().AddLocalFiles(dropped); err != nil {
-			a.queueToast(fmtMsg(m.HubToastAddFail, err.Error()), feedback.ToastError)
-		} else {
-			a.queueToast(fmtMsg(m.HubToastPinnedFiles, len(dropped)), feedback.ToastSuccess)
-		}
-	}
-
-	// 2. Quick Actions & Text Snippet Pinner
-	layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined}).FillWidth().Padding(12).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-			field.Input(c, &a.hubSnippetInput, field.InputProps{
-				Prefix:      lucide.Plus(),
-				Placeholder: m.HubPlaceholderNote,
-			}).Grow(1)
-			if action.Button(c, m.HubBtnPinText, action.ButtonProps{Variant: action.Primary}).Clicked() {
-				txt := strings.TrimSpace(a.hubSnippetInput)
-				if txt != "" {
-					a.eng.SuperHub().AddLocalSnippet("text", "", "text/plain", []byte(txt))
-					a.hubSnippetInput = ""
-					a.queueToast(m.HubToastPinnedText, feedback.ToastSuccess)
+	page.Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Padding(2, 16, 12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
+				input := searchBox(c, tk, lucide.Plus(), &a.hubNote, nil, m.HubNote, nil)
+				if input.Submitted() {
+					if text := strings.TrimSpace(a.hubNote); text != "" {
+						a.eng.SuperHub().AddLocalSnippet("text", "", "text/plain", []byte(text))
+						a.hubNote = ""
+					}
 				}
+			})
+			if action.ActionIcon(c, lucide.Clipboard(), action.ActionIconProps{Variant: action.ActionIconOutlined, Title: m.HubFromClipboard}).Shrink(0).Clicked() {
+				a.background(a.shelveClipboard, a.pinned)
 			}
-			if action.Button(c, m.HubBtnPinClipboard, action.ButtonProps{Variant: action.Filled}).Clicked() {
-				go a.captureClipboardIntoSuperHub()
-			}
-			if action.Button(c, m.HubBtnOpenFolder, action.ButtonProps{Variant: action.Default}).Clicked() {
+			if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{Variant: action.ActionIconOutlined, Title: m.HubOpenFolder}).Shrink(0).Clicked() {
 				openFolder(a.eng.Config().StagingDir)
 			}
 		})
-	})
 
-	// 3. SuperHub Items List
-	ui.Column(c).FillWidth().Gap(10).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, m.HubSectionItems).Bold().FontSize(14).TextColor(tk.Text)
-			ui.Spacer(c)
-			ui.Text(c, m.HubHintDragOut).FontSize(12).TextColor(tk.TextSecondary)
-		})
-
-		if len(snap.HubItems) == 0 {
-			layout.Block(c, layout.BlockProps{Variant: layout.BlockOutlined}).FillWidth().Padding(28).AlignItems(ui.Center).Gap(6).Children(func() {
-				ui.Text(c, m.HubEmptyTitle).Bold().FontSize(14).TextColor(tk.Text)
-				ui.Text(c, m.HubEmptySubtitle).FontSize(12).TextColor(tk.TextSecondary)
+		if over {
+			ui.Column(c).FillWidth().Grow(1).Margin(0, 16, 16, 16).Radius(12).Background(tk.PrimaryBg).Border(2, tk.Primary).
+				Center().Gap(10).Children(func() {
+				ui.Icon(c, lucide.Layers()).FontSize(26).TextColor(tk.Primary)
+				ui.Text(c, m.HubDropRelease).FontSize(14).FontWeight(600).TextColor(tk.PrimaryText)
 			})
 			return
 		}
-
-		for _, item := range snap.HubItems {
-			it := item
-			a.buildSuperHubCard(c, tk, m, it)
+		if len(snap.HubItems) == 0 {
+			empty(c, tk, lucide.Layers(), m.HubEmpty, m.HubDrop+"\n"+m.HubEmptyHint)
+			return
 		}
+		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().Padding(0, 12, 12, 12).Children(func() {
+				for _, it := range snap.HubItems {
+					a.shelfRow(c, tk, it)
+				}
+				ui.Text(c, m.HubDrop).FontSize(12).TextColor(tk.TextTertiary).Padding(12)
+			})
+		})
 	})
 }
 
-func (a *App) captureClipboardIntoSuperHub() {
-	m := a.trCurrent()
+func (a *App) pinned(err error) {
+	if err != nil {
+		a.queueToast(fmtMsg(a.tr().ToastFail, err.Error()), feedback.ToastError)
+		return
+	}
+	a.queueToast(a.tr().ToastPinned, feedback.ToastSuccess)
+}
+
+// shelveClipboard puts what is on the clipboard on the shelf.
+func (a *App) shelveClipboard() error {
 	data, err := mygo.Clipboard.Read()
 	if err != nil {
-		return
+		return err
 	}
 	for _, f := range data.Formats() {
 		raw, err := data.Read(f)
 		if err != nil || len(raw) == 0 {
 			continue
 		}
-		if f == transfer.FileList || f == transfer.URIList {
-			paths := clipboard.URIListToPaths(raw)
-			if len(paths) > 0 {
-				_, _ = a.eng.SuperHub().AddLocalFiles(paths)
-				a.queueToast(fmtMsg(m.HubToastPinnedFiles, len(paths)), feedback.ToastSuccess)
-				return
-			}
-		}
 		mime := string(f)
-		if strings.HasPrefix(mime, "image/") {
+		switch {
+		case f == transfer.FileList || f == transfer.URIList:
+			if paths := clipboard.URIListToPaths(raw); len(paths) > 0 {
+				_, err := a.eng.SuperHub().AddLocalFiles(paths)
+				return err
+			}
+		case strings.HasPrefix(mime, "image/"):
 			a.eng.SuperHub().AddLocalSnippet("image", "", mime, raw)
-			a.queueToast(m.ClipToastPinnedHub, feedback.ToastSuccess)
-			return
-		}
-		if mime == "text/plain" {
+			return nil
+		case mime == "text/plain":
 			a.eng.SuperHub().AddLocalSnippet("text", "", mime, raw)
-			a.queueToast(m.HubToastPinnedText, feedback.ToastSuccess)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (a *App) shelfRow(c *ui.Context, tk *theme.Tokens, it clipboard.HubItem) {
+	m, id := a.tr(), it.Meta.ItemID
+	row := ui.Row(c).Key(id).FillWidth().Padding(9, 10, 9, 12).Gap(14).Radius(10).AlignItems(ui.Center).Transition(colorFade)
+	hover := row.Hovered()
+	if hover {
+		row.Background(tk.FillTertiary)
+	}
+	row.DragDataFrom(func() transfer.Data { return a.shelfData(it) })
+	icon := lucide.Type()
+	switch it.Meta.Kind {
+	case "files":
+		icon = lucide.File()
+		if len(it.Meta.Files) > 1 {
+			icon = lucide.Files()
+		}
+	case "image":
+		icon = lucide.Image()
+	}
+	state := m.HubRemote
+	switch {
+	case it.Error != "":
+		state = it.Error
+	case it.Downloading:
+		state = m.HubFetching
+	case it.Downloaded || it.IsLocal:
+		state = m.HubReady
+	}
+	from := m.FromHere
+	if !it.IsLocal {
+		from = fmtMsg(m.FromDevice, it.Meta.SourceName)
+	}
+	row.Children(func() {
+		ui.Box(c).Size(36, 36).Radius(8).Shrink(0).Background(tk.FillSecondary).Center().Children(func() {
+			ui.Icon(c, icon).FontSize(16).TextColor(tk.TextSecondary)
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			title := it.Meta.Title
+			if it.Meta.Kind == "text" && it.Meta.Preview != "" {
+				title = it.Meta.Preview
+			}
+			ui.Text(c, oneLine(title, 400)).FontSize(14).TextColor(tk.Text).SingleLine()
+			sub := ui.Text(c, state+" · "+formatSize(it.Meta.TotalSize)+" · "+from).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+			if it.Error != "" {
+				sub.TextColor(tk.Error)
+			}
+		})
+		ui.Row(c).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+			if len(it.LocalPaths) > 0 {
+				if action.ActionIcon(c, lucide.FolderOpen(), action.ActionIconProps{Size: theme.Small, Title: m.OpenFolder}).Clicked() {
+					openFolder(filepath.Dir(it.LocalPaths[0]))
+				}
+			}
+			if !it.Downloaded && !it.Downloading && !it.IsLocal {
+				if quietButton(c, tk, m.HubFetch, hover, false).Clicked() {
+					a.background(func() error {
+						_, err := a.eng.SuperHub().EnsureDownloaded(id)
+						return err
+					}, a.done(m.ToastFetched))
+				}
+			}
+			if quietButton(c, tk, m.Copy, hover, false).Clicked() {
+				a.background(func() error {
+					ready, err := a.eng.SuperHub().EnsureDownloaded(id)
+					if err != nil {
+						return err
+					}
+					if bridge := a.eng.ClipboardBridge(); bridge != nil {
+						return bridge.CopyHubItem(ready)
+					}
+					return nil
+				}, a.done(m.Copied))
+			}
+			if action.ActionIcon(c, lucide.X(), action.ActionIconProps{Size: theme.Small, Title: m.HubRemove}).Clicked() {
+				a.eng.SuperHub().Remove(id)
+			}
+		})
+	})
+}
+
+// done reports how background work went.
+func (a *App) done(success string) func(error) {
+	return func(err error) {
+		if err != nil {
+			a.queueToast(fmtMsg(a.tr().ToastFail, err.Error()), feedback.ToastError)
 			return
 		}
+		a.queueToast(success, feedback.ToastSuccess)
 	}
 }
 
-func (a *App) buildSuperHubCard(c *ui.Context, tk *theme.Tokens, m *Messages, it clipboard.HubItem) {
-	card := ui.Row(c).Key(it.Meta.ItemID).FillWidth().Padding(14).Radius(10).
-		Background(tk.BgContainer).Border(1, tk.BorderSecondary).AlignItems(ui.Center).Gap(12)
-
-	card.DragDataFrom(func() transfer.Data {
-		if it.Meta.Kind == "files" && len(it.LocalPaths) > 0 {
-			if d, err := transfer.FileData(it.LocalPaths...); err == nil {
-				return d
-			}
+// shelfData is what dragging an item out of the window drops; content still on
+// another device is downloaded as it is dropped.
+func (a *App) shelfData(it clipboard.HubItem) transfer.Data {
+	if it.Meta.Kind == "files" && len(it.LocalPaths) > 0 {
+		if d, err := transfer.FileData(it.LocalPaths...); err == nil {
+			return d
 		}
-		if len(it.LocalBytes) > 0 {
-			return transfer.New(transfer.NewItem(
-				transfer.Bytes(transfer.Format(it.Meta.MIME), it.LocalBytes),
-			))
-		}
-		itemID := it.Meta.ItemID
-		mime := it.Meta.MIME
-		f := transfer.Format(mime)
-		if mime == string(transfer.URIList) {
-			f = transfer.FileList
-		}
-		return transfer.New(transfer.NewItem(
-			transfer.Lazy(f, func() ([]byte, error) {
-				return a.eng.ClipboardManager().FetchFormat(itemID, mime)
-			}),
-		))
-	})
-
-	card.Children(func() {
-		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, it.Meta.Title).Bold().FontSize(13).TextColor(tk.Text)
-				display.Tag(c, strings.ToUpper(it.Meta.Kind), display.TagProps{Size: theme.Small})
-				display.Tag(c, it.Meta.SourceName, display.TagProps{Color: display.TagInfo, Size: theme.Small})
-				if it.Downloaded {
-					display.Tag(c, m.HubBadgeReady, display.TagProps{Color: display.TagSuccess, Size: theme.Small})
-				} else if it.Downloading {
-					display.Tag(c, m.HubBadgeFetching, display.TagProps{Color: display.TagWarning, Size: theme.Small})
-				} else {
-					display.Tag(c, m.HubBadgeLazy, display.TagProps{Size: theme.Small})
-				}
-			})
-			ui.Text(c, it.Meta.Preview).FontSize(12).TextColor(tk.TextSecondary)
-			if len(it.LocalPaths) > 0 {
-				ui.Text(c, fmtMsg(m.HubLabelLocalPath, it.LocalPaths[0])).FontSize(11).TextColor(tk.TextTertiary)
-			}
-			if it.Error != "" {
-				ui.Text(c, fmtMsg(m.HubLabelError, it.Error)).FontSize(11).TextColor(tk.ErrorText)
-			}
-		})
-
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-			if !it.Downloaded && !it.Downloading {
-				if action.Button(c, m.HubBtnFetch, action.ButtonProps{Variant: action.Filled, Size: theme.Small}).Clicked() {
-					itemID := it.Meta.ItemID
-					go func() {
-						if _, err := a.eng.SuperHub().EnsureDownloaded(itemID); err != nil {
-							a.queueToast(fmtMsg(a.trCurrent().HubToastFetchFail, err.Error()), feedback.ToastError)
-						} else {
-							a.queueToast(a.trCurrent().HubToastFetched, feedback.ToastSuccess)
-						}
-					}()
-				}
-			}
-
-			if action.Button(c, m.HubBtnCopy, action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
-				cur := it
-				go func() {
-					if !cur.Downloaded {
-						fetched, err := a.eng.SuperHub().EnsureDownloaded(cur.Meta.ItemID)
-						if err != nil {
-							a.queueToast(fmtMsg(a.trCurrent().HubToastFetchFail, err.Error()), feedback.ToastError)
-							return
-						}
-						cur = *fetched
-					}
-					if bridge := a.eng.ClipboardBridge(); bridge != nil {
-						if err := bridge.CopyHubItem(&cur); err != nil {
-							a.queueToast(fmtMsg(a.trCurrent().HubToastCopyFail, err.Error()), feedback.ToastError)
-						} else {
-							a.queueToast(a.trCurrent().HubToastCopied, feedback.ToastSuccess)
-						}
-					}
-				}()
-			}
-
-			if action.ActionIcon(c, lucide.Trash(), action.ActionIconProps{
-				Variant: action.ActionIconBorderless,
-				Size:    theme.Small,
-				Danger:  true,
-				Title:   m.HubTipRemove,
-			}).Clicked() {
-				a.eng.SuperHub().Remove(it.Meta.ItemID)
-			}
-		})
-	})
+	}
+	mime := it.Meta.MIME
+	if len(it.LocalBytes) > 0 {
+		return transfer.New(transfer.NewItem(transfer.Bytes(transfer.Format(mime), it.LocalBytes)))
+	}
+	f := transfer.Format(mime)
+	if mime == string(transfer.URIList) {
+		f = transfer.FileList
+	}
+	return transfer.New(transfer.NewItem(transfer.Lazy(f, func() ([]byte, error) {
+		return a.eng.ClipboardManager().FetchFormat(it.Meta.ItemID, mime)
+	})))
 }

@@ -71,8 +71,18 @@ type Config struct {
 	StagingDir       string `json:"staging_dir"`
 	AutoCleanStaging bool   `json:"auto_clean_staging"`
 
+	// Clipboard history
+	HistoryDays int  `json:"history_days"` // Days kept on disk; 0 keeps all, -1 keeps it in memory only
+	MaskSecrets bool `json:"mask_secrets"` // Hide likely passwords in the list
+
+	// Shortcuts, written as "alt+shift+v"; "mod" is Command on macOS and Ctrl elsewhere
+	OpenShortcut   string `json:"open_shortcut"`   // System-wide: opens the quick history window
+	LocateShortcut string `json:"locate_shortcut"` // In the app: shows a result in the timeline
+
 	// UI settings
+	Theme            string `json:"theme"` // "system", "light" or "dark"; empty follows DarkTheme
 	DarkTheme        bool   `json:"dark_theme"`
+	DevicePanelOpen  bool   `json:"device_panel_open"`
 	Language         string `json:"language"` // "", "zh-Hans", "en"
 	MinimizeToTray   bool   `json:"minimize_to_tray"`
 	AutoStartOnLogin bool   `json:"auto_start_on_login"`
@@ -112,6 +122,11 @@ func DefaultConfig() *Config {
 		DarkTheme:        false,
 		Language:         "",
 		MinimizeToTray:   true,
+		HistoryDays:      30,
+		MaskSecrets:      true,
+		OpenShortcut:     "alt+shift+v",
+		LocateShortcut:   "mod+l",
+		DevicePanelOpen:  true,
 	}
 }
 
@@ -152,6 +167,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			cfg := DefaultConfig()
+			cfg.Theme = "system"
 			_ = Save(path, cfg)
 			return cfg, nil
 		}
