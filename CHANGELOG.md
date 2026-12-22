@@ -4,6 +4,8 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-22
+
 ### Added
 - **Clipboard history** is now what the app opens on: text, links, images and files copied here or on connected devices, by day. It is kept for 30 days, encrypted, with its key in the system credential store; Settings changes how long, or keeps it in memory only.
 - **Search and locate**: "Locate" on a result shows it in the full timeline, among what was copied before and after it.
