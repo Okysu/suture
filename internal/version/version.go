@@ -7,7 +7,7 @@ import (
 
 // Version is overridden at build time via:
 // -ldflags "-X github.com/okysu/suture/internal/version.Version=v0.1.0"
-var Version = "v0.2.0"
+var Version = "v0.3.0"
 
 const (
 	RepoOwner = "Okysu"

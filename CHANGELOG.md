@@ -4,6 +4,8 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-23
+
 ### Added
 - **Transfer progress**: files on their way, received and sent, show how much is done, the speed and the time left, and can be canceled on either device.
 - **Big files no longer freeze the app you paste into**: what does not arrive within about two seconds goes on in the background, with a small progress window in the corner; paste once more when it says so.
