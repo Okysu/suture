@@ -1,10 +1,9 @@
 package ui
 
 import (
-	"context"
 	"runtime"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -16,8 +15,6 @@ import (
 
 	"github.com/okysu/suture/internal/config"
 	"github.com/okysu/suture/internal/engine"
-	"github.com/okysu/suture/internal/updater"
-	"github.com/okysu/suture/internal/version"
 )
 
 // headerHeight is the height of the header row, which is also the window's
@@ -52,7 +49,11 @@ type App struct {
 	devices  devicesState
 	settings settingsState
 	keys     shortcutState
-	hubNote  string
+
+	pasteWin   *mygo.Window
+	pasteShown atomic.Bool
+
+	hubNote string
 
 	// snapshot reads the engine's state; tests set their own.
 	snapshot func() engine.Snapshot
@@ -62,8 +63,7 @@ type App struct {
 	mu           sync.Mutex
 	pendingToast string
 	toastType    feedback.ToastType
-	updateInfo   *updater.ReleaseInfo
-	showUpdate   bool
+	update       updateState
 }
 
 func newApp(eng *engine.Engine) *App {
@@ -83,7 +83,18 @@ func newApp(eng *engine.Engine) *App {
 // Run starts the desktop application and returns when it quits.
 func Run(eng *engine.Engine) error {
 	app := newApp(eng)
-	eng.SetOnChange(app.Invalidate)
+	eng.SetOnChange(func() {
+		app.Invalidate()
+		app.syncPasteWindow()
+	})
+
+	eng.SetOnRefused(func(err error) {
+		// What was copied elsewhere is not in the window, which is likely
+		// hidden.
+		mygo.RunOnMain(func() {
+			_ = mygo.NewNotification(mygo.NotificationOptions{ID: "refused", Title: app.tr().NotCopied, Body: app.errorText(err)}).Show()
+		})
+	})
 
 	mygo.App.WhenReady(func() {
 		cfg := eng.Config()
@@ -124,10 +135,11 @@ func Run(eng *engine.Engine) error {
 
 		app.initTray()
 		app.initQuickWindow()
+		app.initPasteWindow()
 		if err := app.registerOpenShortcut(cfg.OpenShortcut); err != nil {
 			app.queueToast(fmtMsg(app.tr().KeyInUse, shortcutLabel(cfg.OpenShortcut)), feedback.ToastWarning)
 		}
-		go app.checkForUpdates(false)
+		go app.watchUpdates()
 
 		app.win.OnClose(func(e *mygo.CloseEvent) {
 			if !app.quitting && app.tray != nil && app.eng.Config().MinimizeToTray {
@@ -187,6 +199,9 @@ func (a *App) Invalidate() {
 	if w := a.quick.win; w != nil {
 		w.Invalidate()
 	}
+	if w := a.pasteWin; w != nil {
+		w.Invalidate()
+	}
 }
 
 // background runs work off the UI thread, then done on it.
@@ -220,24 +235,6 @@ func (a *App) flushToast(c *ui.Context) {
 	if msg != "" {
 		feedback.ShowToast(c, feedback.ToastProps{Title: msg, Type: kind})
 	}
-}
-
-func (a *App) checkForUpdates(manual bool) {
-	info, err := updater.CheckLatest(context.Background())
-	if err != nil {
-		if manual {
-			a.queueToast(fmtMsg(a.tr().ToastUpdateErr, err.Error()), feedback.ToastError)
-		}
-		return
-	}
-	a.mu.Lock()
-	a.updateInfo = info
-	a.showUpdate = info.HasUpdate && manual
-	a.mu.Unlock()
-	if !info.HasUpdate && manual {
-		a.queueToast(fmtMsg(a.tr().ToastUpToDate, version.Version), feedback.ToastSuccess)
-	}
-	a.Invalidate()
 }
 
 // themeChoice returns "system", "light" or "dark".
@@ -316,16 +313,7 @@ func (a *App) mainHeader(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot, 
 			a.buildSearchBox(c, tk)
 		})
 
-		a.mu.Lock()
-		upd := a.updateInfo
-		a.mu.Unlock()
-		if upd != nil && upd.HasUpdate {
-			if action.Button(c, fmtMsg(m.UpdateNew, upd.TagName), action.ButtonProps{Variant: action.Link, Size: theme.Small}).Shrink(0).Clicked() {
-				a.mu.Lock()
-				a.showUpdate = true
-				a.mu.Unlock()
-			}
-		}
+		a.buildUpdateButton(c)
 
 		label, dot := m.DevicesStopped, tk.TextTertiary
 		if snap.Running {
@@ -397,39 +385,4 @@ func (a *App) buildBanners(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot
 	if snap.InputError != "" {
 		banner("input", fmtMsg(a.tr().InputError, snap.InputError), tk.WarningBg, tk.WarningBorder, tk.Warning)
 	}
-}
-
-func (a *App) buildUpdateModal(c *ui.Context, tk *theme.Tokens) {
-	a.mu.Lock()
-	info, open := a.updateInfo, a.showUpdate
-	a.mu.Unlock()
-	if info == nil {
-		return
-	}
-	m := a.tr()
-	ok := feedback.Modal(c, &open, feedback.ModalProps{
-		Title: fmtMsg(m.UpdateTitle, info.TagName), OkText: m.UpdateDownload, CancelText: m.UpdateLater,
-	}, func() {
-		ui.Column(c).FillWidth().Gap(12).Children(func() {
-			ui.Text(c, fmtMsg(m.UpdateSubtitle, version.Version)).FontSize(13).TextColor(tk.TextSecondary)
-			body := strings.TrimSpace(info.Body)
-			if body == "" {
-				body = info.Name
-			}
-			ui.Scroll(c).FillWidth().Height(260).Radius(8).Background(tk.BgLayout).Padding(14).Children(func() {
-				ui.Text(c, body).FontSize(13).LineHeight(1.6).TextColor(tk.Text)
-			})
-		})
-	})
-	if ok {
-		open = false
-		target := info.HTMLURL
-		if target == "" {
-			target = version.RepoURL + "/releases"
-		}
-		openURL(target)
-	}
-	a.mu.Lock()
-	a.showUpdate = open
-	a.mu.Unlock()
 }

@@ -40,7 +40,18 @@ const (
 	MsgHubRemove      MsgType = 31 // SuperHub item removed
 	MsgHubRequest     MsgType = 32 // SuperHub lazy download request
 	MsgTopologyUpdate MsgType = 40 // Host broadcasts updated screen arrangement
+
+	// Files travel over data connections, which start with MsgDataHello
+	// instead of MsgHello. Only peers with CapData know them.
+	MsgDataOpen  MsgType = 50 // Receiver asks for an offer's files
+	MsgDataReady MsgType = 51 // Sender waits for the receiver to connect
+	MsgDataHello MsgType = 52 // First frame of a data connection
+	MsgDataGet   MsgType = 53 // Asks for a range of a file
+	MsgDataHead  MsgType = 54 // Answers MsgDataGet; the raw bytes follow
 )
+
+// CapData means a device can send files over data connections.
+const CapData = "data1"
 
 // Hello is sent immediately after TLS handshake to identify a device.
 type Hello struct {
@@ -52,6 +63,8 @@ type Hello struct {
 	Width      int    `json:"width"`
 	Height     int    `json:"height"`
 	PIN        string `json:"pin,omitempty"`
+
+	Caps []string `json:"caps,omitempty"`
 }
 
 // HelloAck confirms connection acceptance and returns host metadata.
@@ -63,6 +76,8 @@ type HelloAck struct {
 	OS         string `json:"os"`
 	Width      int    `json:"width"`
 	Height     int    `json:"height"`
+
+	Caps []string `json:"caps,omitempty"`
 }
 
 // ScreenInfo updates a peer's resolution or device name dynamically.
@@ -168,15 +183,15 @@ type ClipRequest struct {
 
 // ClipChunk carries a chunk of lazy-transferred clipboard or SuperHub data.
 type ClipChunk struct {
-	RequestID  string `json:"request_id"`
-	OfferID    string `json:"offer_id"`
-	Format     string `json:"format"`
-	FileIndex  int    `json:"file_index"`
-	FileName   string `json:"file_name,omitempty"`
-	Offset     int64  `json:"offset"`
-	TotalSize  int64  `json:"total_size"`
-	EOF        bool   `json:"eof"`
-	Data       []byte `json:"data"`
+	RequestID string `json:"request_id"`
+	OfferID   string `json:"offer_id"`
+	Format    string `json:"format"`
+	FileIndex int    `json:"file_index"`
+	FileName  string `json:"file_name,omitempty"`
+	Offset    int64  `json:"offset"`
+	TotalSize int64  `json:"total_size"`
+	EOF       bool   `json:"eof"`
+	Data      []byte `json:"data"`
 }
 
 // ClipError reports why a lazy transfer request could not be fulfilled.
@@ -184,6 +199,47 @@ type ClipError struct {
 	RequestID string `json:"request_id"`
 	OfferID   string `json:"offer_id"`
 	Message   string `json:"message"`
+	Code      string `json:"code,omitempty"`
+}
+
+// Codes of a ClipError that answers a DataOpen, whose token is its RequestID.
+const (
+	ClipErrCanceled = "canceled"
+	ClipErrNoRoute  = "no-route" // the sender could not connect to the receiver
+)
+
+// DataOpen asks for the files of an offer. The device that dialed the main
+// connection dials the data connections too, as only that way is known to be
+// open; the token shows which transfer they belong to.
+type DataOpen struct {
+	Token   string `json:"token"`
+	OfferID string `json:"offer_id"`
+	Streams int    `json:"streams"`
+	Format  string `json:"format,omitempty"` // of content that is not files, such as an image
+	Bytes   int64  `json:"bytes"`            // still missing at the receiver
+}
+
+// DataReady answers DataOpen when the receiver is to dial.
+type DataReady struct {
+	Token string `json:"token"`
+}
+
+// DataHello starts a data connection.
+type DataHello struct {
+	Token string `json:"token"`
+}
+
+// DataGet asks for Length bytes of a file of the offer.
+type DataGet struct {
+	FileIndex int   `json:"file"`
+	Offset    int64 `json:"offset"`
+	Length    int64 `json:"length"`
+}
+
+// DataHead comes before the bytes asked for, or says why there are none.
+type DataHead struct {
+	Size  int64  `json:"size,omitempty"` // of the content, when DataOpen named a format
+	Error string `json:"error,omitempty"`
 }
 
 // HubItemMeta describes an item pinned in the Huawei-style SuperHub (中转站).

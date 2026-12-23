@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -27,6 +28,7 @@ func (a *App) buildShelf(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) 
 			return err
 		}, a.pinned)
 	}
+	defer a.buildTransfers(c, tk, snap)
 	page.Children(func() {
 		ui.Row(c).FillWidth().Shrink(0).Padding(2, 16, 12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Grow(1).MinWidth(0).Children(func() {
@@ -61,7 +63,7 @@ func (a *App) buildShelf(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) 
 		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(0, 12, 12, 12).Children(func() {
 				for _, it := range snap.HubItems {
-					a.shelfRow(c, tk, it)
+					a.shelfRow(c, tk, it, fetchingOf(snap, it.Meta.ItemID))
 				}
 				ui.Text(c, m.HubDrop).FontSize(12).TextColor(tk.TextTertiary).Padding(12)
 			})
@@ -71,7 +73,7 @@ func (a *App) buildShelf(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) 
 
 func (a *App) pinned(err error) {
 	if err != nil {
-		a.queueToast(fmtMsg(a.tr().ToastFail, err.Error()), feedback.ToastError)
+		a.queueToast(fmtMsg(a.tr().ToastFail, a.errorText(err)), feedback.ToastError)
 		return
 	}
 	a.queueToast(a.tr().ToastPinned, feedback.ToastSuccess)
@@ -106,7 +108,7 @@ func (a *App) shelveClipboard() error {
 	return nil
 }
 
-func (a *App) shelfRow(c *ui.Context, tk *theme.Tokens, it clipboard.HubItem) {
+func (a *App) shelfRow(c *ui.Context, tk *theme.Tokens, it clipboard.HubItem, tr *clipboard.TransferState) {
 	m, id := a.tr(), it.Meta.ItemID
 	row := ui.Row(c).Key(id).FillWidth().Padding(9, 10, 9, 12).Gap(14).Radius(10).AlignItems(ui.Center).Transition(colorFade)
 	hover := row.Hovered()
@@ -128,6 +130,8 @@ func (a *App) shelfRow(c *ui.Context, tk *theme.Tokens, it clipboard.HubItem) {
 	switch {
 	case it.Error != "":
 		state = it.Error
+	case tr != nil && tr.TotalBytes > 0:
+		state = fmt.Sprintf("%s %d%%", m.HubFetching, tr.BytesDone*100/tr.TotalBytes)
 	case it.Downloading:
 		state = m.HubFetching
 	case it.Downloaded || it.IsLocal:
@@ -188,8 +192,11 @@ func (a *App) shelfRow(c *ui.Context, tk *theme.Tokens, it clipboard.HubItem) {
 // done reports how background work went.
 func (a *App) done(success string) func(error) {
 	return func(err error) {
+		if canceled(err) {
+			return
+		}
 		if err != nil {
-			a.queueToast(fmtMsg(a.tr().ToastFail, err.Error()), feedback.ToastError)
+			a.queueToast(fmtMsg(a.tr().ToastFail, a.errorText(err)), feedback.ToastError)
 			return
 		}
 		a.queueToast(success, feedback.ToastSuccess)
@@ -197,7 +204,8 @@ func (a *App) done(success string) func(error) {
 }
 
 // shelfData is what dragging an item out of the window drops; content still on
-// another device is downloaded as it is dropped.
+// another device is downloaded as it is dropped, or when it is big, in the
+// background, to be dragged again.
 func (a *App) shelfData(it clipboard.HubItem) transfer.Data {
 	if it.Meta.Kind == "files" && len(it.LocalPaths) > 0 {
 		if d, err := transfer.FileData(it.LocalPaths...); err == nil {
@@ -213,6 +221,15 @@ func (a *App) shelfData(it clipboard.HubItem) transfer.Data {
 		f = transfer.FileList
 	}
 	return transfer.New(transfer.NewItem(transfer.Lazy(f, func() ([]byte, error) {
+		if it.Meta.Kind == "files" {
+			fetch := a.eng.ClipboardManager().StartFetch(it.Meta.ItemID)
+			go func() { _, _ = a.eng.SuperHub().EnsureDownloaded(it.Meta.ItemID) }()
+			if !fetch.WaitBriefly() {
+				a.queueToast(a.tr().ToastDragLater, feedback.ToastInfo)
+				return nil, clipboard.ErrStillFetching
+			}
+			return clipboard.PathsToURIList(fetch.Paths), fetch.Err
+		}
 		return a.eng.ClipboardManager().FetchFormat(it.Meta.ItemID, mime)
 	})))
 }

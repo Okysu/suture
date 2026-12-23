@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -95,6 +97,7 @@ type Engine struct {
 
 	cancel   context.CancelFunc
 	onChange func()
+	refused  func(err error)
 }
 
 // New constructs a Suture Engine from config.
@@ -172,6 +175,25 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 			OnStateChanged: e.notify,
 			OnRecord:       e.record,
 			OnFetched:      e.fetched,
+			OnRefused: func(err error) {
+				e.mu.RLock()
+				fn := e.refused
+				e.mu.RUnlock()
+				if fn != nil {
+					fn(err)
+				}
+			},
+			DataPeer: func(deviceID string) (ok, dial bool) {
+				p := e.peer(deviceID)
+				return p != nil && slices.Contains(p.Caps, protocol.CapData), p != nil && p.DialAddr != ""
+			},
+			DialData: e.dialData,
+			SendDataOpen: func(deviceID string, open protocol.DataOpen) error {
+				return e.sendToPeerJSON(deviceID, protocol.MsgDataOpen, open)
+			},
+			SendDataReady: func(deviceID string, ready protocol.DataReady) error {
+				return e.sendToPeerJSON(deviceID, protocol.MsgDataReady, ready)
+			},
 		},
 	)
 
@@ -238,7 +260,16 @@ func (e *Engine) Start() error {
 	}
 
 	if autoClean {
-		go func() { _ = e.clipMgr.CleanStaging(24 * time.Hour) }()
+		go func() {
+			for {
+				_ = e.clipMgr.CleanStaging(24 * time.Hour)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Hour):
+				}
+			}
+		}()
 	}
 
 	if e.inputBackend != nil {
@@ -356,7 +387,27 @@ func (e *Engine) startHost(ctx context.Context) error {
 		e.onPeerFrame,
 		e.onPeerDisconnected,
 	)
+	srv.OnData = e.clipMgr.HandleDataConn
 	return srv.Start(ctx)
+}
+
+func (e *Engine) peer(deviceID string) *snet.PeerConn {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.peers[deviceID]
+}
+
+// dialData opens a data connection to a peer this device dialed.
+func (e *Engine) dialData(ctx context.Context, deviceID, token string) (net.Conn, error) {
+	p := e.peer(deviceID)
+	if p == nil || p.DialAddr == "" {
+		return nil, fmt.Errorf("engine: peer %s cannot be dialed", deviceID)
+	}
+	tlsCfg := e.identity.ClientTLSConfig()
+	if p.Fingerprint == "" { // the main connection has no TLS either
+		tlsCfg = nil
+	}
+	return snet.DialData(ctx, p.DialAddr, tlsCfg, p.Fingerprint, token)
 }
 
 func (e *Engine) dialPeerOnce(ctx context.Context, addr string) {
@@ -792,6 +843,18 @@ func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 		var clipErr protocol.ClipError
 		if protocol.DecodeJSON(frame.Payload, &clipErr) == nil {
 			e.clipMgr.HandleError(clipErr)
+		}
+
+	case protocol.MsgDataOpen:
+		var open protocol.DataOpen
+		if protocol.DecodeJSON(frame.Payload, &open) == nil {
+			e.clipMgr.HandleDataOpen(peer.DeviceID, open)
+		}
+
+	case protocol.MsgDataReady:
+		var ready protocol.DataReady
+		if protocol.DecodeJSON(frame.Payload, &ready) == nil {
+			e.clipMgr.HandleDataReady(ready.Token)
 		}
 
 	case protocol.MsgHubSync:
@@ -1317,6 +1380,14 @@ func (e *Engine) localIPs() []string {
 func (e *Engine) SetOnChange(fn func()) {
 	e.mu.Lock()
 	e.onChange = fn
+	e.mu.Unlock()
+}
+
+// SetOnRefused sets what is called, on any goroutine, when something copied
+// here cannot be offered to other devices.
+func (e *Engine) SetOnRefused(fn func(err error)) {
+	e.mu.Lock()
+	e.refused = fn
 	e.mu.Unlock()
 }
 

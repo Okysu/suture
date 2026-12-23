@@ -4,6 +4,24 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Transfer progress**: files on their way, received and sent, show how much is done, the speed and the time left, and can be canceled on either device.
+- **Big files no longer freeze the app you paste into**: what does not arrive within about two seconds goes on in the background, with a small progress window in the corner; paste once more when it says so.
+- Transfers go on where they stopped after the connection breaks.
+- **Automatic updates**: new versions are downloaded in the background, checked against a signature and installed, for the next launch or a restart right away. Settings turns it off; on macOS it is off at first, as an update may need the input permissions again. AppImage, .deb and .rpm installations are still told about new versions only.
+
+### Changed
+- **Faster file transfers**: files travel over up to four encrypted connections of their own, apart from the mouse and keyboard. Both devices need this version; with an older one, files are sent the old way.
+- Big images travel over a connection of their own too, so a screenshot no longer holds up the mouse.
+- The staging folder is cleaned every hour rather than at launch only. Files in use are kept.
+
+### Fixed
+- Folders with more than 2000 files arrived incomplete without a word. Up to 20000 files are sent now, and more are refused with a notification.
+- A transfer that does not fit on the disk is refused before it starts.
+- Files that took longer than 90 seconds always failed.
+- Items on the SuperHub could no longer be fetched after some 20 further copies.
+- A file that changed after it was copied is refused rather than sent in a mix of versions.
+
 ## [v0.2.0] - 2026-12-22
 
 ### Added

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -333,7 +334,7 @@ func (a *App) generalSettings(c *ui.Context, tk *theme.Tokens, cfg *config.Confi
 }
 
 func (a *App) aboutSettings(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
-	m := a.tr()
+	m, cfg := a.tr(), a.eng.Config()
 	card(c, tk, func() {
 		settingRow(c, tk, true, m.Version, version.Version, func() {
 			if quietButton(c, tk, m.CheckUpdate, true, false).Clicked() {
@@ -341,6 +342,23 @@ func (a *App) aboutSettings(c *ui.Context, tk *theme.Tokens, snap engine.Snapsho
 				go a.checkForUpdates(true)
 			}
 		})
+		a.mu.Lock()
+		can := a.update.can
+		a.mu.Unlock()
+		if can {
+			hint := m.AutoUpdateHint
+			if runtime.GOOS == "darwin" {
+				hint = m.AutoUpdateMacHint
+			}
+			switchRow(c, tk, false, m.AutoUpdate, hint, cfg.AutoUpdate, func(v bool) {
+				a.eng.SetUIPrefs(func(cfg *config.Config) { cfg.AutoUpdate = v })
+				if v {
+					go a.checkForUpdates(false)
+				}
+			})
+		} else {
+			settingRow(c, tk, false, m.AutoUpdate, m.AutoUpdateCannot, func() {})
+		}
 		settingRow(c, tk, false, m.Source, strings.TrimPrefix(version.RepoURL, "https://"), func() {
 			if quietButton(c, tk, m.OpenRepo, true, false).Clicked() {
 				openURL(version.RepoURL)

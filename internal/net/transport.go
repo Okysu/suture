@@ -34,6 +34,8 @@ type PeerConn struct {
 	Height      int
 	RemoteAddr  string
 	Fingerprint string
+	Caps        []string
+	DialAddr    string // the address dialed; empty when the peer dialed
 
 	raw     stdnet.Conn
 	inputCh chan protocol.Frame // KVM input & screen switching: always written first
@@ -218,6 +220,9 @@ type Server struct {
 	onConnect   func(*PeerConn)
 	onFrame     func(*PeerConn, protocol.Frame)
 	onClose     func(*PeerConn)
+
+	// OnData takes a data connection and the token it came with.
+	OnData func(token string, c stdnet.Conn)
 }
 
 // NewServer creates a Suture KVM & Clipboard server.
@@ -293,6 +298,15 @@ func (s *Server) handleConn(c stdnet.Conn) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	frame, err := protocol.ReadFrame(c)
 	_ = c.SetReadDeadline(time.Time{})
+	if err == nil && frame.Type == protocol.MsgDataHello && s.OnData != nil {
+		var hello protocol.DataHello
+		if protocol.DecodeJSON(frame.Payload, &hello) != nil {
+			_ = c.Close()
+			return
+		}
+		s.OnData(hello.Token, c)
+		return
+	}
 	if err != nil || frame.Type != protocol.MsgHello {
 		_ = c.Close()
 		return
@@ -310,6 +324,7 @@ func (s *Server) handleConn(c stdnet.Conn) {
 		OS:         s.localInfo.OS,
 		Width:      s.localInfo.Width,
 		Height:     s.localInfo.Height,
+		Caps:       []string{protocol.CapData},
 	}
 	if !ack.Accepted {
 		ack.Reason = fmt.Sprintf("protocol version mismatch: client=%d server=%d", hello.Version, protocol.ProtocolVersion)
@@ -335,6 +350,7 @@ func (s *Server) handleConn(c stdnet.Conn) {
 	peer.OS = hello.OS
 	peer.Width = hello.Width
 	peer.Height = hello.Height
+	peer.Caps = hello.Caps
 
 	if s.onConnect != nil {
 		s.onConnect(peer)
@@ -360,6 +376,7 @@ func Dial(ctx context.Context, addr string, tlsCfg *tls.Config, localInfo protoc
 		return nil, protocol.HelloAck{}, err
 	}
 
+	localInfo.Caps = []string{protocol.CapData}
 	if err := protocol.WriteJSON(conn, protocol.MsgHello, localInfo); err != nil {
 		_ = conn.Close()
 		return nil, protocol.HelloAck{}, err
@@ -393,5 +410,37 @@ func Dial(ctx context.Context, addr string, tlsCfg *tls.Config, localInfo protoc
 	peer.OS = ack.OS
 	peer.Width = ack.Width
 	peer.Height = ack.Height
+	peer.Caps = ack.Caps
+	peer.DialAddr = addr
 	return peer, ack, nil
+}
+
+// DialData opens a data connection to a peer that Dial reached before. With
+// TLS, the peer must still have the certificate it had then.
+func DialData(ctx context.Context, addr string, tlsCfg *tls.Config, fingerprint, token string) (stdnet.Conn, error) {
+	dialer := &stdnet.Dialer{Timeout: 5 * time.Second}
+	var conn stdnet.Conn
+	var err error
+	if tlsCfg != nil {
+		conn, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := conn.(*tls.Conn); ok {
+		certs := tc.ConnectionState().PeerCertificates
+		if len(certs) == 0 || CertFingerprint(certs[0].Raw) != fingerprint {
+			_ = conn.Close()
+			return nil, errors.New("net: the peer's certificate changed")
+		}
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := protocol.WriteJSON(conn, protocol.MsgDataHello, protocol.DataHello{Token: token}); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetWriteDeadline(time.Time{})
+	return conn, nil
 }

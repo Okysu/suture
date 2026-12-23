@@ -43,7 +43,7 @@
 
 ### 2. Lazy Transfer 按需传输共享剪切板
 - 按下 `Ctrl+C` 时仅广播轻量的 MIME 与文件/文件夹清单元数据（图片与文件**零流量预传输**）。
-- 桥接 MyGo 原生延迟渲染剪切板（`transfer.Lazy` + `transfer.FileList` / Windows `CF_HDROP` / Linux `text/uri-list`）：仅在目标设备按下 `Ctrl+V` 时以 256 KiB 分块流式拉取，支持**单文件、多文件及整个文件夹递归传输**，自动落盘暂存目录并支持 24 小时自动清理。
+- 桥接 MyGo 原生延迟渲染剪切板（`transfer.Lazy` + `transfer.FileList` / Windows `CF_HDROP` / Linux `text/uri-list`）：仅在目标设备按下 `Ctrl+V` 时才拉取；文件走最多四条独立的加密连接，带进度、断线续传和取消（大文件在后台接收，传完再粘贴一次），支持**单文件、多文件及整个文件夹递归传输**，自动落盘暂存目录并支持 24 小时自动清理。
 
 ### 3. 跨端中转站（SuperHub）
 - 支持直接从 Windows 资源管理器 / Linux 文件管理器**拖入文件或文件夹**，或一键收入当前剪切板内容。
@@ -53,7 +53,7 @@
 - 基于 **MyGo + Lobe MyGo** 原生 GPU 渲染，暖白纸感 + 陶土红配色（浅/深色切换，默认浅色）。
 - 完整简体中文 / English i18n，自动识别系统语言并支持毫秒级热切换。
 - 原生系统托盘常驻、关闭最小化到托盘，支持 **Windows 注册表 / Linux XDG / macOS LaunchAgents** 开机自动启动。
-- 内置 **GitHub Releases 自动更新检测**，有新版本时自动弹出更新提示与完整 Changelog。
+- **自动更新**：在后台从 GitHub Releases 下载新版本，校验签名后安装，重启生效（可关闭；AppImage、.deb、.rpm 安装方式仅提示下载）。
 
 ---
 

@@ -37,6 +37,9 @@ jobs:
           sed -i "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
           sed -i "s/var Version = \".*\"/var Version = \"v${TAG}\"/" internal/version/version.go
       - name: Build .deb, .rpm, and .tar.gz via MyGo
+        env:
+          # Signs the updates that installed apps download (mygo keygen).
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform linux/amd64 -o dist
       - name: Build Linux AppImage
         run: |
@@ -46,7 +49,7 @@ jobs:
       - name: Collect Linux Artifacts
         run: |
           mkdir -p out-linux
-          find dist -maxdepth 3 \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" -o -name "*.tar.gz" \) -exec cp {} out-linux/ \;
+          find dist -maxdepth 3 \( -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" -o -name "*.tar.gz" -o -name "*.delta" -o -name "update-*.json" \) -exec cp {} out-linux/ \;
           ls -lh out-linux/
       - name: Upload Linux Artifacts
         uses: actions/upload-artifact@v4
@@ -70,6 +73,9 @@ jobs:
           sed -i '' "s/\"version\": \".*\"/\"version\": \"${TAG}\"/" mygo.json
           sed -i '' "s/var Version = \".*\"/var Version = \"v${TAG}\"/" internal/version/version.go
       - name: Build macOS .app & .dmg (arm64 + amd64) via MyGo
+        env:
+          # Signs the updates that installed apps download (mygo keygen).
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform darwin/arm64,darwin/amd64 -o dist
       - name: Archive .app bundles as zip as well
         run: |
@@ -83,7 +89,7 @@ jobs:
       - name: Collect macOS Artifacts
         run: |
           mkdir -p out-macos
-          find dist -maxdepth 3 \( -name "*.dmg" -o -name "*-app.zip" \) -exec cp {} out-macos/ \;
+          find dist -maxdepth 3 \( -name "*.dmg" -o -name "*-app.zip" -o -name "*.tar.gz" -o -name "*.delta" -o -name "update-*.json" \) -exec cp {} out-macos/ \;
           ls -lh out-macos/
       - name: Upload macOS Artifacts
         uses: actions/upload-artifact@v4
@@ -109,6 +115,9 @@ jobs:
           (Get-Content internal/version/version.go) -replace 'var Version = ".*"', "var Version = `"v$tag`"" | Set-Content internal/version/version.go
       - name: Build Windows NSIS Setup Installer (.exe) via MyGo
         shell: pwsh
+        env:
+          # Signs the updates that installed apps download (mygo keygen).
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: go run github.com/egoist/mygo/cmd/mygo@v0.10.0 build -platform windows/amd64 -o dist
       - name: Package Portable Windows .zip
         shell: pwsh
@@ -122,7 +131,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out-windows | Out-Null
-          Get-ChildItem -Path dist -Recurse -Include "*setup*.exe","*portable.zip" | Copy-Item -Destination out-windows/
+          Get-ChildItem -Path dist -Recurse -Include "*setup*.exe","*portable.zip","*.tar.gz","*.delta","update-*.json" | Copy-Item -Destination out-windows/
           Get-ChildItem out-windows/
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4

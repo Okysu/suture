@@ -6,6 +6,10 @@
   "icon": "assets/icon.png",
   "main": ".",
   "out": "dist",
+  "updates": {
+    "publicKey": "u0mPXly7VpgA71YsiGDbawSDZ8V4Q/zqYqY2/UrCrEc=",
+    "github": "Okysu/suture"
+  },
   "macos": {
     "minimumSystemVersion": "13.0"
   },

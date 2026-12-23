@@ -3,6 +3,7 @@ package clipboard
 import (
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -17,11 +18,28 @@ import (
 type MyGoBridge struct {
 	mgr   *Manager
 	unsub func()
+
+	mu      sync.Mutex
+	current string // the peer's offer that is on the clipboard
+}
+
+func (b *MyGoBridge) setCurrent(offerID string) {
+	b.mu.Lock()
+	b.current = offerID
+	b.mu.Unlock()
+}
+
+func (b *MyGoBridge) isCurrent(offerID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.current == offerID
 }
 
 // NewMyGoBridge creates a bridge bound to mgr. Call Start() after mygo.App.WhenReady.
 func NewMyGoBridge(mgr *Manager) *MyGoBridge {
-	return &MyGoBridge{mgr: mgr}
+	b := &MyGoBridge{mgr: mgr}
+	mgr.keepStaged(b.isCurrent)
+	return b
 }
 
 // Start registers the native OS clipboard change listener.
@@ -30,6 +48,7 @@ func (b *MyGoBridge) Start() {
 		if b.mgr.IsSuppressed() {
 			return
 		}
+		b.setCurrent("")
 		go b.captureLocalClipboard()
 	})
 }
@@ -110,6 +129,7 @@ func (b *MyGoBridge) WriteAgain(formats map[string][]byte, paths []string) error
 		}
 		data = transfer.New(transfer.NewItem(reps...))
 	}
+	b.setCurrent("")
 	b.mgr.SuppressLocalCapture(800 * time.Millisecond)
 	if err := mygo.Clipboard.Write(data); err != nil {
 		return err
@@ -126,21 +146,14 @@ func (b *MyGoBridge) ApplyRemoteOffer(offer protocol.ClipOffer) error {
 	seenFmt := make(map[transfer.Format]bool)
 	offerID := offer.OfferID
 
-	addLazy := func(f transfer.Format, reqFmt string) {
-		if seenFmt[f] {
-			return
-		}
-		seenFmt[f] = true
-		reps = append(reps, transfer.Lazy(f, func() ([]byte, error) {
-			return b.mgr.FetchFormat(offerID, reqFmt)
-		}))
-	}
-
 	for _, mime := range offer.Formats {
 		// File offers: expose as transfer.FileList so MyGo registers BOTH Windows
 		// CF_HDROP and Linux text/uri-list with delayed rendering!
 		if mime == string(transfer.URIList) || mime == string(transfer.FileList) {
-			addLazy(transfer.FileList, "text/uri-list")
+			if !seenFmt[transfer.FileList] {
+				seenFmt[transfer.FileList] = true
+				reps = append(reps, transfer.Lazy(transfer.FileList, func() ([]byte, error) { return b.pasteFiles(offer) }))
+			}
 			continue
 		}
 
@@ -166,12 +179,63 @@ func (b *MyGoBridge) ApplyRemoteOffer(offer protocol.ClipOffer) error {
 		return nil
 	}
 
+	b.setCurrent(offerID)
 	b.mgr.SuppressLocalCapture(800 * time.Millisecond)
 	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(reps...)))
 }
 
+// pasteFiles provides an offer's files to the app that pastes them. That app
+// and this one's interface stand still until it returns, so it doesn't wait
+// for big files: they come in the background, and go on the clipboard to be
+// pasted once more.
+func (b *MyGoBridge) pasteFiles(offer protocol.ClipOffer) ([]byte, error) {
+	f := b.mgr.StartFetch(offer.OfferID)
+	if f.WaitBriefly() {
+		if f.Err != nil {
+			return nil, f.Err
+		}
+		return PathsToURIList(f.Paths), nil
+	}
+	b.mgr.setPaste(offer.OfferID, false)
+	go func() {
+		<-f.Done
+		// After a failure the clipboard stays as it is: offering the files
+		// again would make clipboard managers fetch them again and again.
+		if f.Err == nil && b.isCurrent(offer.OfferID) && b.ApplyRemoteOffer(offer) == nil {
+			b.mgr.setPaste(offer.OfferID, true)
+		}
+	}()
+	return nil, ErrStillFetching
+}
+
+// RetryPaste downloads the files of a failed paste again and puts them on the
+// clipboard.
+func (b *MyGoBridge) RetryPaste(transferID string) {
+	b.mgr.mu.Lock()
+	t := b.mgr.transfers[transferID]
+	var entry *HistoryEntry
+	if t != nil {
+		entry = b.mgr.remoteOffers[t.state.OfferID]
+		delete(b.mgr.transfers, transferID)
+	}
+	b.mgr.mu.Unlock()
+	if entry == nil {
+		return
+	}
+	offer := entry.Offer
+	f := b.mgr.StartFetch(offer.OfferID)
+	b.mgr.setPaste(offer.OfferID, false)
+	go func() {
+		<-f.Done
+		if f.Err == nil && b.ApplyRemoteOffer(offer) == nil {
+			b.mgr.setPaste(offer.OfferID, true)
+		}
+	}()
+}
+
 // CopyHubItem places a SuperHub item onto the local OS clipboard (fetching lazily if needed).
 func (b *MyGoBridge) CopyHubItem(item *HubItem) error {
+	b.setCurrent("")
 	b.mgr.SuppressLocalCapture(800 * time.Millisecond)
 	if item.Meta.Kind == "files" && len(item.LocalPaths) > 0 {
 		d, err := transfer.FileData(item.LocalPaths...)

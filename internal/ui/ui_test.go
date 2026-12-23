@@ -11,13 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/okysu/suture/internal/clipboard"
 	"github.com/okysu/suture/internal/config"
 	"github.com/okysu/suture/internal/engine"
 	"github.com/okysu/suture/internal/history"
 	snet "github.com/okysu/suture/internal/net"
 	"github.com/okysu/suture/internal/topology"
+	"github.com/okysu/suture/internal/updater"
 )
 
 // testApp is an app with three devices and a few days of copies, which never
@@ -331,4 +334,55 @@ func TestEnglish(t *testing.T) {
 		tt.Click(label)
 		shot(t, tt, "en-settings-"+string(rune('1'+i)))
 	}
+}
+
+func TestTransfers(t *testing.T) {
+	a := testApp(t)
+	snap, now := a.snapshot, time.Now()
+	list := []clipboard.TransferState{
+		{ID: "1", OfferID: "files", Name: "素材.zip", Peer: "linux", Files: 1, BytesDone: 1300 << 20, TotalBytes: 3400 << 20, Speed: 98 << 20, StartedAt: now.Add(-13 * time.Second), Pasting: true},
+		{ID: "2", Name: "录屏.mp4", Peer: "mac", Sending: true, Files: 1, BytesDone: 80 << 20, TotalBytes: 700 << 20, Speed: 40 << 20, StartedAt: now.Add(-2 * time.Second)},
+		{ID: "3", Name: "刚开始", BytesDone: 0, TotalBytes: 10, StartedAt: now.Add(time.Hour)},
+	}
+	a.snapshot = func() engine.Snapshot {
+		s := snap()
+		s.Transfers = list
+		return s
+	}
+	tt := ui.NewTester(a.buildRoot, 1120, 760)
+	has(t, tt, "正在取回 素材.zip", "1.3 GB / 3.3 GB · 98.0 MB/s · 还要 22 秒", "正在把 录屏.mp4 发给 MacBook Pro")
+	hasNot(t, tt, "正在取回 刚开始")
+	shot(t, tt, "transfers")
+
+	p := ui.NewTester(a.buildPaste, pasteWidth, pasteHeight)
+	has(t, p, a.tr().PasteReceiving, "素材.zip")
+	shot(t, p, "paste-receiving")
+	list[0].EndedAt, list[0].Completed, list[0].PasteReady = now, true, true
+	p.Frame()
+	has(t, p, a.tr().PasteReady)
+	shot(t, p, "paste-ready")
+	list[0].Completed, list[0].PasteReady, list[0].Error = false, false, "connection lost"
+	p.Frame()
+	has(t, p, a.tr().PasteFailed, a.tr().TransferRetry)
+	shot(t, p, "paste-failed")
+}
+
+func TestUpdate(t *testing.T) {
+	a := testApp(t)
+	info := &updater.ReleaseInfo{TagName: "v9.0.0", Body: "### 新增\n- 自动更新", HasUpdate: true}
+	a.update = updateState{can: true, phase: updateFound, info: info, pkg: &mygo.Update{}, open: true}
+	tt := ui.NewTester(a.buildRoot, 1120, 760)
+	has(t, tt, "新版本 v9.0.0", a.tr().UpdateInstall)
+	a.update.phase, a.update.percent = updateDownloading, 42
+	tt.Frame()
+	has(t, tt, "正在更新到 v9.0.0 · 42%", a.tr().UpdateDownloading)
+	shot(t, tt, "update-downloading")
+	a.update.phase = updateReady
+	tt.Frame()
+	has(t, tt, "重启以使用 v9.0.0", a.tr().UpdateRestart, a.tr().UpdateNextLaunch)
+	shot(t, tt, "update-ready")
+	a.update.phase, a.update.pkg = updateFound, nil
+	tt.Frame()
+	has(t, tt, a.tr().UpdateDownload)
+	hasNot(t, tt, a.tr().UpdateInstall)
 }

@@ -444,6 +444,9 @@ func (a *App) entryRow(c *ui.Context, tk *theme.Tokens, cfg *config.Config, e *h
 		openFolder(filepath.Dir(e.Paths[0]))
 	case "pin":
 		a.background(func() error { return a.eng.PinFromHistory(e.ID) }, func(err error) {
+			if canceled(err) {
+				return
+			}
 			if err != nil {
 				a.queueToast(a.entryError(e, err), feedback.ToastError)
 				return
@@ -563,7 +566,7 @@ func (a *App) entryError(e *history.Entry, err error) string {
 	case errors.Is(err, history.ErrNoData):
 		return m.ErrGone
 	}
-	return fmtMsg(m.ToastFail, err.Error())
+	return fmtMsg(m.ToastFail, a.errorText(err))
 }
 
 func (a *App) copyEntry(id string) {
@@ -572,37 +575,15 @@ func (a *App) copyEntry(id string) {
 		return
 	}
 	a.background(func() error { return a.eng.CopyFromHistory(id) }, func(err error) {
+		if canceled(err) {
+			return
+		}
 		if err != nil {
 			a.queueToast(a.entryError(e, err), feedback.ToastError)
 			return
 		}
 		a.timeline.copied, a.timeline.copiedTo = id, time.Now().Add(1200*time.Millisecond)
 	})
-}
-
-// buildTransfers shows content on its way from other devices.
-func (a *App) buildTransfers(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
-	for _, tr := range snap.Transfers {
-		if tr.Completed || tr.Error != "" || time.Since(tr.StartedAt) > 10*time.Minute {
-			continue
-		}
-		name := tr.FileName
-		if name == "" {
-			name = a.tr().FetchingItem
-		}
-		ui.Row(c).Key(tr.RequestID).FillWidth().Height(40).Shrink(0).Padding(0, 20).Gap(14).AlignItems(ui.Center).
-			Background(tk.BgLayout).BorderWidth(1, 0, 0, 0).BorderColor(tk.BorderSecondary).Children(func() {
-			ui.Text(c, fmtMsg(a.tr().Fetching, name)).FontSize(12).TextColor(tk.TextSecondary).SingleLine().MaxWidth(320)
-			ui.Box(c).Grow(1).Children(func() {
-				percent := float32(0)
-				if tr.TotalBytes > 0 {
-					percent = float32(tr.BytesDone) / float32(tr.TotalBytes) * 100
-				}
-				feedback.Progress(c, percent, feedback.ProgressProps{Size: theme.Small}).FillWidth()
-			})
-			ui.Text(c, formatSize(tr.BytesDone)).FontSize(12).FontFeatures("tnum").TextColor(tk.TextTertiary)
-		})
-	}
 }
 
 // oneLine puts a text on one line, from its start to about limit bytes.

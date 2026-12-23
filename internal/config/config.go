@@ -86,6 +86,7 @@ type Config struct {
 	Language         string `json:"language"` // "", "zh-Hans", "en"
 	MinimizeToTray   bool   `json:"minimize_to_tray"`
 	AutoStartOnLogin bool   `json:"auto_start_on_login"`
+	AutoUpdate       bool   `json:"auto_update"` // Download and install new versions in the background
 
 	// Saved screen topology & paired peers (supports multi-environment Office/Home)
 	Screens    []ScreenPlacement `json:"screens"`
@@ -127,6 +128,9 @@ func DefaultConfig() *Config {
 		OpenShortcut:     "alt+shift+v",
 		LocateShortcut:   "mod+l",
 		DevicePanelOpen:  true,
+		// macOS ties the input permissions to the exact build unless it is
+		// signed with a certificate: there, updating is the user's call.
+		AutoUpdate: runtime.GOOS != "darwin",
 	}
 }
 

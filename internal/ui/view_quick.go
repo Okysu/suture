@@ -23,6 +23,8 @@ type quickState struct {
 	set    rowSet
 	status string // a copy in progress, or why it failed
 	failed bool
+
+	fetching string // the entry being copied
 }
 
 func (a *App) initQuickWindow() {
@@ -80,8 +82,12 @@ func (a *App) chooseQuick(id string) {
 	if e == nil {
 		return
 	}
-	q.status, q.failed = a.tr().QuickFetching, false
+	q.status, q.failed, q.fetching = a.tr().QuickFetching, false, id
 	a.background(func() error { return a.eng.CopyFromHistory(id) }, func(err error) {
+		if canceled(err) {
+			q.status = ""
+			return
+		}
 		if err != nil {
 			q.status, q.failed = a.entryError(e, err), true
 			return
@@ -156,7 +162,11 @@ func (a *App) buildQuick(c *ui.Context) {
 				if q.failed {
 					fg = tk.Error
 				}
-				ui.Text(c, q.status).FontSize(12).TextColor(fg).SingleLine()
+				ui.Text(c, q.status).FontSize(12).TextColor(fg).SingleLine().Shrink(0)
+				if tr := fetchingOf(a.snapshot(), q.fetching); tr != nil && !q.failed {
+					ui.Box(c).Grow(1).MinWidth(0).Children(func() { transferBar(c, tk, *tr) })
+					ui.Text(c, a.transferNumbers(*tr)).FontSize(12).FontFeatures("tnum").TextColor(tk.TextTertiary).SingleLine().Shrink(0)
+				}
 				return
 			}
 			hint := func(keys, label string) {

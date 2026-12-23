@@ -43,7 +43,7 @@ Working daily across Windows and Linux with traditional tools like **Deskflow + 
 
 ### 2. Lazy Transfer Shared Clipboard
 - Pressing `Ctrl+C` broadcasts **only lightweight MIME & file/folder metadata** (zero wasted bandwidth for large screenshots or files).
-- Bridges directly to MyGo's native delayed-rendering clipboard (`transfer.Lazy` + `transfer.FileList` / Windows `CF_HDROP` / Linux `text/uri-list`): images, files, and **recursive folders** stream at full LAN speed in 256 KiB chunks **only when you press `Ctrl+V`** on the destination OS, staged automatically in a configurable cache directory with 24-hour auto-cleanup.
+- Bridges directly to MyGo's native delayed-rendering clipboard (`transfer.Lazy` + `transfer.FileList` / Windows `CF_HDROP` / Linux `text/uri-list`): images, files, and **recursive folders** are fetched **only when you press `Ctrl+V`** on the destination OS, files over up to four encrypted connections of their own, with progress, resume and cancel (big files arrive in the background, to be pasted once more), staged automatically in a configurable cache directory with 24-hour auto-cleanup.
 
 ### 3. Cross-Device SuperHub
 - Drag & drop files or folders from Windows Explorer / Linux file managers straight into SuperHub, or capture the current clipboard in one click.
@@ -53,7 +53,7 @@ Working daily across Windows and Linux with traditional tools like **Deskflow + 
 - Rendered natively on the GPU via **MyGo + Lobe MyGo** with a warm alabaster & terracotta palette (Light/Dark modes, default Light).
 - Full **English / 简体中文** i18n with automatic OS locale detection and instant switching.
 - Native system tray with minimize-to-tray on close, plus cross-platform **Launch at Login** (Windows Registry `HKCU\...\Run`, Linux XDG Autostart, and macOS `~/Library/LaunchAgents`).
-- Built-in **GitHub Releases Update Checker** with an in-app Changelog popup when a newer version is released.
+- **Automatic updates**: new versions from GitHub Releases are downloaded in the background, verified against a signature and installed for the next launch (can be turned off; AppImage, .deb and .rpm installations are only told about them).
 
 ---
 

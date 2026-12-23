@@ -1,6 +1,7 @@
 package clipboard
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -43,18 +44,27 @@ type SuperHub struct {
 
 // NewSuperHub creates a new SuperHub backed by the Lazy Transfer clipboard manager.
 func NewSuperHub(deviceID, deviceName string, clipMgr *Manager, hooks SuperHubHooks) *SuperHub {
-	return &SuperHub{
+	h := &SuperHub{
 		deviceID:   deviceID,
 		deviceName: deviceName,
 		clipMgr:    clipMgr,
 		hooks:      hooks,
 		items:      make(map[string]*HubItem),
 	}
+	clipMgr.keepStaged(func(id string) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.items[id] != nil
+	})
+	return h
 }
 
 // AddLocalFiles pins one or more local files or folders into the SuperHub and syncs metadata to peers.
 func (h *SuperHub) AddLocalFiles(paths []string) (*HubItem, error) {
-	metas, flatPaths, rootPaths, total := collectLocalFiles(paths)
+	metas, flatPaths, rootPaths, total, err := collectLocalFiles(paths)
+	if err != nil {
+		return nil, err
+	}
 	if len(metas) == 0 || len(rootPaths) == 0 {
 		return nil, fmt.Errorf("superhub: no readable files provided")
 	}
@@ -94,6 +104,7 @@ func (h *SuperHub) AddLocalFiles(paths []string) (*HubItem, error) {
 		formats:   map[string][]byte{"text/uri-list": PathsToURIList(rootPaths)},
 		filePaths: flatPaths,
 		rootPaths: rootPaths,
+		shelved:   true,
 	}
 	h.clipMgr.mu.Unlock()
 
@@ -156,6 +167,7 @@ func (h *SuperHub) AddLocalSnippet(kind, title, mime string, data []byte) *HubIt
 			TotalSize:    int64(len(data)),
 		},
 		formats: map[string][]byte{mime: append([]byte(nil), data...)},
+		shelved: true,
 	}
 	h.clipMgr.mu.Unlock()
 
@@ -234,6 +246,9 @@ func (h *SuperHub) Remove(itemID string) {
 	h.mu.Lock()
 	delete(h.items, itemID)
 	h.mu.Unlock()
+	h.clipMgr.mu.Lock()
+	delete(h.clipMgr.localOffers, itemID)
+	h.clipMgr.mu.Unlock()
 	if h.hooks.BroadcastRemove != nil {
 		h.hooks.BroadcastRemove(itemID)
 	}
@@ -271,7 +286,7 @@ func (h *SuperHub) EnsureDownloaded(itemID string) (*HubItem, error) {
 		if cur, ok := h.items[itemID]; ok {
 			cur.Downloading = false
 			if err != nil {
-				cur.Error = err.Error()
+				cur.Error = shownError(err)
 			} else {
 				cur.LocalPaths = paths
 				cur.Downloaded = true
@@ -292,7 +307,7 @@ func (h *SuperHub) EnsureDownloaded(itemID string) (*HubItem, error) {
 	if cur, ok := h.items[itemID]; ok {
 		cur.Downloading = false
 		if err != nil {
-			cur.Error = err.Error()
+			cur.Error = shownError(err)
 		} else {
 			cur.LocalBytes = data
 			cur.Downloaded = true
@@ -331,4 +346,12 @@ func (h *SuperHub) AllMetas() []protocol.HubItemMeta {
 		out = append(out, it.Meta)
 	}
 	return out
+}
+
+// shownError leaves out what the user did.
+func shownError(err error) string {
+	if errors.Is(err, ErrCanceled) {
+		return ""
+	}
+	return err.Error()
 }

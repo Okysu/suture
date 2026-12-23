@@ -56,6 +56,39 @@ type Messages struct {
 	Fetching         string
 	FetchingItem     string
 
+	NotCopied         string
+	ErrTooManyFiles   string
+	ErrNoSpace        string
+	ErrConnection     string
+	UpdateProgress    string
+	UpdateReady       string
+	UpdateInstall     string
+	UpdateRestart     string
+	UpdateNextLaunch  string
+	UpdateReadyHint   string
+	UpdateBackground  string
+	UpdateDownloading string
+	UpdateFailed      string
+	AutoUpdate        string
+	AutoUpdateHint    string
+	AutoUpdateMacHint string
+	AutoUpdateCannot  string
+
+	PasteReceiving  string
+	PasteReady      string
+	PasteKept       string
+	PasteFailed     string
+	TransferSending string
+	TransferCancel  string
+	TransferClose   string
+	TransferRetry   string
+	TransferAverage string
+	TransferLeft    string
+	Seconds         string
+	Minutes         string
+	Hours           string
+	ToastDragLater  string
+
 	// banners
 	InputError     string
 	UpdateNew      string
@@ -265,6 +298,39 @@ var msgZH = Messages{
 	Fetching:         `正在取回 %s`,
 	FetchingItem:     `内容`,
 
+	NotCopied:         `没有同步到其他设备`,
+	ErrTooManyFiles:   `文件太多了，一次最多 %d 个。可以先压缩成一个文件`,
+	ErrNoSpace:        `磁盘空间不够，清理后再试`,
+	ErrConnection:     `连接断开了`,
+	UpdateProgress:    `正在更新到 %s · %d%%`,
+	UpdateReady:       `重启以使用 %s`,
+	UpdateInstall:     `下载并安装`,
+	UpdateRestart:     `立即重启`,
+	UpdateNextLaunch:  `下次启动时`,
+	UpdateReadyHint:   `已安装好，重启后生效。重启时会短暂断开与其他设备的连接。`,
+	UpdateBackground:  `在后台继续`,
+	UpdateDownloading: `正在下载并安装，期间可以照常使用`,
+	UpdateFailed:      `更新失败：%s`,
+	AutoUpdate:        `自动更新`,
+	AutoUpdateHint:    `在后台下载并安装新版本，重启后生效`,
+	AutoUpdateMacHint: `在后台下载并安装新版本。更新后可能要重新授予辅助功能和输入监控权限`,
+	AutoUpdateCannot:  `当前的安装方式不支持，有新版本时会提示下载`,
+
+	PasteReceiving:  `文件较大，正在后台接收`,
+	PasteReady:      `已传完，再粘贴一次即可`,
+	PasteKept:       `已传完，可在历史里复制`,
+	PasteFailed:     `没有传完`,
+	TransferSending: `正在把 %s 发给 %s`,
+	TransferCancel:  `取消传输`,
+	TransferClose:   `关闭`,
+	TransferRetry:   `继续`,
+	TransferAverage: `平均 %s`,
+	TransferLeft:    `还要 %s`,
+	Seconds:         `%d 秒`,
+	Minutes:         `%d 分钟`,
+	Hours:           `%s 小时`,
+	ToastDragLater:  `文件较大，传完后再拖一次`,
+
 	// banners
 	InputError:     `键鼠共享不可用：%s`,
 	UpdateNew:      `新版本 %s`,
@@ -473,6 +539,39 @@ var msgEN = Messages{
 	ErrGone:          `The content is no longer on this device`,
 	Fetching:         `Downloading %s`,
 	FetchingItem:     `content`,
+
+	NotCopied:         `Not shared with other devices`,
+	ErrTooManyFiles:   `Too many files: at most %d at once. Compress them into one file first`,
+	ErrNoSpace:        `Not enough disk space. Free some and try again`,
+	ErrConnection:     `The connection was lost`,
+	UpdateProgress:    `Updating to %s · %d%%`,
+	UpdateReady:       `Restart to use %s`,
+	UpdateInstall:     `Download and install`,
+	UpdateRestart:     `Restart now`,
+	UpdateNextLaunch:  `At next launch`,
+	UpdateReadyHint:   `Installed. It takes effect after a restart, which briefly disconnects other devices.`,
+	UpdateBackground:  `Continue in background`,
+	UpdateDownloading: `Downloading and installing. You can keep working`,
+	UpdateFailed:      `Update failed: %s`,
+	AutoUpdate:        `Automatic updates`,
+	AutoUpdateHint:    `Downloads and installs new versions in the background, for the next launch`,
+	AutoUpdateMacHint: `Downloads and installs new versions in the background. macOS may ask for the Accessibility and Input Monitoring permissions again`,
+	AutoUpdateCannot:  `Not possible for this kind of installation. You are told about new versions`,
+
+	PasteReceiving:  `Big files: receiving in the background`,
+	PasteReady:      `Received. Paste once more`,
+	PasteKept:       `Received. Copy it from the history`,
+	PasteFailed:     `Not finished`,
+	TransferSending: `Sending %s to %s`,
+	TransferCancel:  `Cancel transfer`,
+	TransferClose:   `Close`,
+	TransferRetry:   `Resume`,
+	TransferAverage: `%s on average`,
+	TransferLeft:    `%s left`,
+	Seconds:         `%d s`,
+	Minutes:         `%d min`,
+	Hours:           `%s h`,
+	ToastDragLater:  `Big files: drag them again once received`,
 
 	// banners
 	InputError:     `Mouse and keyboard sharing is unavailable: %s`,

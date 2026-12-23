@@ -2,6 +2,7 @@ package clipboard
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,31 +10,20 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/okysu/suture/internal/protocol"
 )
 
 const ChunkSize = 256 * 1024 // 256 KiB streaming chunks
-
-// TransferState tracks an active or completed lazy clipboard/file transfer.
-type TransferState struct {
-	RequestID   string
-	OfferID     string
-	Format      string
-	FileName    string
-	BytesDone   int64
-	TotalBytes  int64
-	Completed   bool
-	Error       string
-	StartedAt   time.Time
-	StagedPaths []string
-}
 
 // HistoryEntry records a clipboard offer (local or remote) for inspection & re-copy.
 type HistoryEntry struct {
@@ -57,21 +47,33 @@ type TransportHooks struct {
 	// OnFetched hears of remote content that arrived: a format's bytes, or the
 	// paths of downloaded files.
 	OnFetched func(offerID, format string, data []byte, paths []string)
+
+	// OnRefused is called when something copied here cannot be offered.
+	OnRefused func(err error)
+
+	// DataPeer reports whether files can go over data connections to a peer,
+	// and whether this device is the one that dials them. The hooks after it
+	// are needed when it is set.
+	DataPeer      func(deviceID string) (ok, dial bool)
+	DialData      func(ctx context.Context, deviceID, token string) (net.Conn, error)
+	SendDataOpen  func(deviceID string, open protocol.DataOpen) error
+	SendDataReady func(deviceID string, ready protocol.DataReady) error
 }
 
+// pendingFetch is a request answered in chunks over the main connection: for
+// anything but files, and for files of peers without CapData.
 type pendingFetch struct {
-	ch        chan fetchResult
-	buf       bytes.Buffer
-	fileOut   *os.File
-	filePath  string
-	totalSize int64
-	received  int64
+	ch      chan fetchResult
+	buf     bytes.Buffer
+	t       *job
+	path    string // of a file; otherwise the data goes to buf
+	fileOut *os.File
+	lastAt  atomic.Int64 // when a chunk came, in Unix nanoseconds
 }
 
 type fetchResult struct {
-	data       []byte
-	stagedPath string
-	err        error
+	data []byte
+	err  error
 }
 
 // Manager implements Suture's Lazy Transfer shared clipboard.
@@ -88,7 +90,13 @@ type Manager struct {
 	remoteOffers map[string]*HistoryEntry
 	history      []*HistoryEntry
 	pending      map[string]*pendingFetch
-	transfers    map[string]*TransferState
+	transfers    map[string]*job
+	ticking      bool
+	keep         []func(offerID string) bool // whose staged files are in use
+	fetching     map[string]*FileFetch       // by offer
+	partial      map[string]*plan            // by offer
+	receiving    map[string]*receiver        // by token
+	sending      map[string]*sender          // by token
 
 	lastLocalHash string
 	suppressUntil time.Time
@@ -99,6 +107,7 @@ type localOfferData struct {
 	formats   map[string][]byte // MIME -> bytes (for text/image)
 	filePaths []string          // Indexed parallel to offer.Files (empty string for IsDir entries)
 	rootPaths []string          // Original top-level selected files/folders
+	shelved   bool              // On the SuperHub: kept until removed there
 }
 
 // NewManager creates a Lazy Transfer clipboard manager.
@@ -113,7 +122,11 @@ func NewManager(deviceID, deviceName, stagingDir string, maxInlineBytes int64, l
 		localOffers:    make(map[string]*localOfferData),
 		remoteOffers:   make(map[string]*HistoryEntry),
 		pending:        make(map[string]*pendingFetch),
-		transfers:      make(map[string]*TransferState),
+		transfers:      make(map[string]*job),
+		fetching:       make(map[string]*FileFetch),
+		partial:        make(map[string]*plan),
+		receiving:      make(map[string]*receiver),
+		sending:        make(map[string]*sender),
 	}
 }
 
@@ -141,7 +154,19 @@ func (m *Manager) CleanStaging(maxAge time.Duration) error {
 		return err
 	}
 	cutoff := time.Now().Add(-maxAge)
+	m.mu.Lock()
+	keep := append([]func(string) bool(nil), m.keep...)
+	m.mu.Unlock()
 	for _, e := range entries {
+		m.mu.Lock()
+		used := m.fetching[e.Name()] != nil
+		m.mu.Unlock()
+		for _, k := range keep {
+			used = used || k(e.Name())
+		}
+		if used {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
@@ -170,8 +195,18 @@ func (m *Manager) IsSuppressed() bool {
 
 // collectLocalFiles walks all provided files and directories recursively and builds
 // parallel FileMeta and full-path lists suitable for streaming transfer.
-func collectLocalFiles(paths []string) (metas []protocol.FileMeta, flatPaths []string, rootPaths []string, totalSize int64) {
-	const maxFiles = 2000
+//
+// The list of files goes over the connection of the mouse and keyboard, so it
+// has a limit. A selection beyond it is refused: a part of a folder would look
+// like all of it.
+func collectLocalFiles(paths []string) (metas []protocol.FileMeta, flatPaths []string, rootPaths []string, totalSize int64, err error) {
+	listSize := 0
+	tooMany := func() bool {
+		if n := len(metas); n > 0 {
+			listSize += len(metas[n-1].RelPath) + len(metas[n-1].Name) + 100
+		}
+		return len(metas) > MaxFiles || listSize > maxFileList
+	}
 	for _, root := range paths {
 		info, err := os.Stat(root)
 		if err != nil {
@@ -189,13 +224,19 @@ func collectLocalFiles(paths []string) (metas []protocol.FileMeta, flatPaths []s
 			})
 			flatPaths = append(flatPaths, root)
 			totalSize += info.Size()
+			if tooMany() {
+				return nil, nil, nil, 0, ErrTooManyFiles
+			}
 			continue
 		}
 
 		// Directory: record root dir and walk all nested entries.
-		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || len(metas) >= maxFiles {
+		err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
 				return nil
+			}
+			if tooMany() {
+				return ErrTooManyFiles
 			}
 			rel, err := filepath.Rel(filepath.Dir(root), p)
 			if err != nil {
@@ -226,8 +267,11 @@ func collectLocalFiles(paths []string) (metas []protocol.FileMeta, flatPaths []s
 			totalSize += fi.Size()
 			return nil
 		})
+		if err != nil {
+			return nil, nil, nil, 0, err
+		}
 	}
-	return metas, flatPaths, rootPaths, totalSize
+	return metas, flatPaths, rootPaths, totalSize, nil
 }
 
 // PublishLocalData registers a newly copied local clipboard payload (text/images/files/folders)
@@ -262,7 +306,13 @@ func (m *Manager) publish(formats map[string][]byte, filePaths []string, unrecor
 		}
 	}
 
-	filesMeta, flatPaths, rootPaths, filesBytes := collectLocalFiles(filePaths)
+	filesMeta, flatPaths, rootPaths, filesBytes, err := collectLocalFiles(filePaths)
+	if err != nil {
+		if m.hooks.OnRefused != nil && !unrecorded {
+			m.hooks.OnRefused(err)
+		}
+		return protocol.ClipOffer{}, false
+	}
 	totalSize += filesBytes
 	for _, fm := range filesMeta {
 		hasher.Write([]byte(fm.RelPath))
@@ -427,7 +477,13 @@ func (m *Manager) FetchFormat(offerID, format string) ([]byte, error) {
 		return uriBytes, nil
 	}
 
-	data, _, err := m.requestStream(offer.SourceDevice, offerID, format, 0)
+	m.mu.Lock()
+	t := m.newTransferLocked(TransferState{
+		OfferID: offerID, Name: offer.PreviewText, Peer: offer.SourceDevice, PeerName: offer.SourceName, TotalBytes: offer.TotalSize,
+	})
+	m.mu.Unlock()
+	data, err := m.fetchContent(t, offer, format)
+	m.endTransfer(t, err)
 	if err != nil {
 		return nil, err
 	}
@@ -446,133 +502,58 @@ func (m *Manager) FetchFormat(offerID, format string) ([]byte, error) {
 	return data, nil
 }
 
-// FetchFiles lazily downloads all files and recreates folder structures for offerID
-// inside Suture's local staging directory, returning the top-level staged paths.
-func (m *Manager) FetchFiles(offerID string) ([]string, error) {
-	m.mu.Lock()
-	entry, ok := m.remoteOffers[offerID]
-	stagingDir := m.stagingDir
-	if !ok {
-		if loc, okLoc := m.localOffers[offerID]; okLoc {
-			paths := append([]string(nil), loc.rootPaths...)
-			m.mu.Unlock()
-			return paths, nil
-		}
-		m.mu.Unlock()
-		return nil, errors.New("clipboard: offer not found")
-	}
-	if len(entry.StagedPaths) > 0 {
-		paths := append([]string(nil), entry.StagedPaths...)
-		m.mu.Unlock()
-		return paths, nil
-	}
-	offer := entry.Offer
-	m.mu.Unlock()
-
-	if len(offer.Files) == 0 {
-		return nil, errors.New("clipboard: offer has no files")
-	}
-
-	offerRoot := filepath.Join(stagingDir, offerID)
-	if err := os.MkdirAll(offerRoot, 0o755); err != nil {
-		return nil, err
-	}
-
-	seenTop := make(map[string]bool)
-	var topPaths []string
-	recordTop := func(rel string) {
-		cleanRel := sanitizeRelPath(rel)
-		if cleanRel == "" {
-			return
-		}
-		first := strings.SplitN(cleanRel, "/", 2)[0]
-		if first != "" && !seenTop[first] {
-			seenTop[first] = true
-			topPaths = append(topPaths, filepath.Join(offerRoot, first))
-		}
-	}
-
-	for idx, fm := range offer.Files {
-		rel := fm.RelPath
-		if rel == "" {
-			rel = fm.Name
-		}
-		recordTop(rel)
-		if fm.IsDir {
-			dirPath := filepath.Join(offerRoot, filepath.FromSlash(sanitizeRelPath(rel)))
-			if err := os.MkdirAll(dirPath, 0o755); err != nil {
-				return nil, err
-			}
+// downloadChunks gets the files one by one over the main connection.
+func (m *Manager) downloadChunks(t *job, offer protocol.ClipOffer, p *plan) error {
+	t.moved.Store(0)
+	for i, f := range offer.Files {
+		if f.IsDir || f.Size == 0 {
 			continue
 		}
-		_, _, err := m.requestStream(offer.SourceDevice, offerID, "text/uri-list", idx)
-		if err != nil {
-			return nil, err
+		if _, err := m.requestStream(t, offer.SourceDevice, offer.OfferID, "text/uri-list", i, p.paths[i]); err != nil {
+			// The next attempt may use data connections: start it afresh.
+			m.mu.Lock()
+			delete(m.partial, offer.OfferID)
+			m.mu.Unlock()
+			return err
 		}
 	}
-
-	m.mu.Lock()
-	if e, ok := m.remoteOffers[offerID]; ok {
-		e.StagedPaths = topPaths
-		e.Fetched = true
-	}
-	m.mu.Unlock()
-	if m.hooks.OnFetched != nil {
-		m.hooks.OnFetched(offerID, "", nil, topPaths)
-	}
-	if m.hooks.OnStateChanged != nil {
-		m.hooks.OnStateChanged()
-	}
-	return topPaths, nil
+	return nil
 }
 
-func (m *Manager) requestStream(sourceDevice, offerID, format string, fileIdx int) ([]byte, string, error) {
+func (m *Manager) requestStream(t *job, sourceDevice, offerID, format string, fileIdx int, path string) ([]byte, error) {
 	if m.hooks.SendRequest == nil {
-		return nil, "", errors.New("clipboard: transport not connected")
+		return nil, errors.New("clipboard: transport not connected")
 	}
 
 	reqID := randomID()
-	pf := &pendingFetch{
-		ch: make(chan fetchResult, 1),
-	}
-
+	pf := &pendingFetch{ch: make(chan fetchResult, 1), t: t, path: path}
+	pf.lastAt.Store(time.Now().UnixNano())
 	m.mu.Lock()
 	m.pending[reqID] = pf
-	m.transfers[reqID] = &TransferState{
-		RequestID: reqID,
-		OfferID:   offerID,
-		Format:    format,
-		StartedAt: time.Now(),
-	}
 	m.mu.Unlock()
 
-	req := protocol.ClipRequest{
+	if err := m.hooks.SendRequest(sourceDevice, protocol.ClipRequest{
 		RequestID: reqID,
 		OfferID:   offerID,
 		Format:    format,
 		FileIndex: fileIdx,
-	}
-	if err := m.hooks.SendRequest(sourceDevice, req); err != nil {
-		m.mu.Lock()
-		delete(m.pending, reqID)
-		m.mu.Unlock()
-		return nil, "", err
+	}); err != nil {
+		m.finishPending(reqID, fetchResult{err: err})
 	}
 
-	select {
-	case res := <-pf.ch:
-		return res.data, res.stagedPath, res.err
-	case <-time.After(90 * time.Second):
-		m.mu.Lock()
-		delete(m.pending, reqID)
-		if pf.fileOut != nil {
-			_ = pf.fileOut.Close()
+	check := time.NewTicker(time.Second)
+	defer check.Stop()
+	for {
+		select {
+		case res := <-pf.ch:
+			return res.data, res.err
+		case <-t.ctx.Done():
+			m.finishPending(reqID, fetchResult{err: ErrCanceled})
+		case <-check.C:
+			if time.Since(time.Unix(0, pf.lastAt.Load())) > stallTimeout {
+				m.finishPending(reqID, fetchResult{err: errors.New("clipboard: the other device stopped answering")})
+			}
 		}
-		if tr, ok := m.transfers[reqID]; ok {
-			tr.Error = "transfer timed out"
-		}
-		m.mu.Unlock()
-		return nil, "", errors.New("clipboard: lazy transfer timed out")
 	}
 }
 
@@ -707,97 +688,69 @@ func (m *Manager) streamFile(requesterDeviceID string, req protocol.ClipRequest,
 // HandleChunk processes an incoming streaming chunk for an active lazy fetch.
 func (m *Manager) HandleChunk(chunk protocol.ClipChunk) {
 	m.mu.Lock()
+	defer m.mu.Unlock() // keeps finishPendingLocked from closing the file meanwhile
 	pf, ok := m.pending[chunk.RequestID]
-	tr := m.transfers[chunk.RequestID]
-	stagingDir := m.stagingDir
-	m.mu.Unlock()
 	if !ok {
 		return
 	}
-
-	if chunk.FileName != "" {
-		if pf.fileOut == nil {
-			safeRel := sanitizeRelPath(chunk.FileName)
-			if safeRel == "" {
-				safeRel = "file.bin"
-			}
-			fullPath := filepath.Join(stagingDir, chunk.OfferID, filepath.FromSlash(safeRel))
-			if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
-				m.finishPending(chunk.RequestID, fetchResult{err: err})
-				return
-			}
-			f, err := os.Create(fullPath)
-			if err != nil {
-				m.finishPending(chunk.RequestID, fetchResult{err: err})
-				return
-			}
-			pf.fileOut = f
-			pf.filePath = fullPath
-		}
-		if len(chunk.Data) > 0 {
-			if _, err := pf.fileOut.Write(chunk.Data); err != nil {
-				_ = pf.fileOut.Close()
-				m.finishPending(chunk.RequestID, fetchResult{err: err})
-				return
-			}
+	pf.lastAt.Store(time.Now().UnixNano())
+	if pf.path == "" {
+		pf.buf.Write(chunk.Data)
+		if chunk.TotalSize > 0 {
+			pf.t.state.TotalBytes = chunk.TotalSize
 		}
 	} else {
-		if len(chunk.Data) > 0 {
-			pf.buf.Write(chunk.Data)
+		var err error
+		if pf.fileOut == nil {
+			pf.fileOut, err = os.Create(pf.path)
+		}
+		if err == nil {
+			_, err = pf.fileOut.Write(chunk.Data)
+		}
+		if err != nil {
+			m.finishPendingLocked(chunk.RequestID, fetchResult{err: err})
+			return
 		}
 	}
-
-	pf.received += int64(len(chunk.Data))
-	pf.totalSize = chunk.TotalSize
-
-	if tr != nil {
-		m.mu.Lock()
-		tr.FileName = chunk.FileName
-		tr.BytesDone = pf.received
-		tr.TotalBytes = chunk.TotalSize
-		if chunk.EOF {
-			tr.Completed = true
-		}
-		m.mu.Unlock()
-	}
-
+	pf.t.moved.Add(int64(len(chunk.Data)))
 	if chunk.EOF {
-		if pf.fileOut != nil {
-			_ = pf.fileOut.Close()
-			m.finishPending(chunk.RequestID, fetchResult{stagedPath: pf.filePath})
-		} else {
-			m.finishPending(chunk.RequestID, fetchResult{data: pf.buf.Bytes()})
-		}
-	}
-
-	if m.hooks.OnStateChanged != nil {
-		m.hooks.OnStateChanged()
+		m.finishPendingLocked(chunk.RequestID, fetchResult{data: pf.buf.Bytes()})
 	}
 }
 
-// HandleError aborts an active lazy fetch with the peer's error message.
+// HandleError aborts an active fetch with the peer's error message.
 func (m *Manager) HandleError(clipErr protocol.ClipError) {
 	m.mu.Lock()
-	if tr, ok := m.transfers[clipErr.RequestID]; ok {
-		tr.Error = clipErr.Message
-	}
+	r := m.receiving[clipErr.RequestID]
 	m.mu.Unlock()
+	if r != nil {
+		select {
+		case r.fail <- clipErr:
+		default:
+		}
+		return
+	}
 	m.finishPending(clipErr.RequestID, fetchResult{err: errors.New(clipErr.Message)})
 }
 
 func (m *Manager) finishPending(reqID string, res fetchResult) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.finishPendingLocked(reqID, res)
+}
+
+func (m *Manager) finishPendingLocked(reqID string, res fetchResult) {
 	pf, ok := m.pending[reqID]
-	if ok {
-		delete(m.pending, reqID)
+	if !ok {
+		return
 	}
-	m.mu.Unlock()
-	if ok {
-		select {
-		case pf.ch <- res:
-		default:
+	delete(m.pending, reqID)
+	if pf.fileOut != nil {
+		if err := pf.fileOut.Close(); err != nil && res.err == nil {
+			res.err = err
 		}
 	}
+	pf.ch <- res // buffered, and sent once
 }
 
 // History returns a snapshot of recent clipboard offers (newest first).
@@ -811,14 +764,15 @@ func (m *Manager) History() []HistoryEntry {
 	return out
 }
 
-// Transfers returns a snapshot of active and recent lazy transfers.
+// Transfers returns the running and just ended transfers, oldest first.
 func (m *Manager) Transfers() []TransferState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]TransferState, 0, len(m.transfers))
-	for _, tr := range m.transfers {
-		out = append(out, *tr)
+	for _, t := range m.transfers {
+		out = append(out, t.state)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Before(out[j].StartedAt) })
 	return out
 }
 
@@ -833,7 +787,7 @@ func (m *Manager) evictOldLocalOffersLocked() {
 	var oldestID string
 	var oldestTS int64 = 1<<63 - 1
 	for id, loc := range m.localOffers {
-		if loc.offer.Timestamp < oldestTS {
+		if !loc.shelved && loc.offer.Timestamp < oldestTS {
 			oldestTS = loc.offer.Timestamp
 			oldestID = id
 		}
