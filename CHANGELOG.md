@@ -4,6 +4,8 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-23
+
 ### Added
 - When the app crashes, the reason is written to `suture.log`.
 
