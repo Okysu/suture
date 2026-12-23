@@ -4,6 +4,12 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- When the app crashes, the reason is written to `suture.log`.
+
+### Fixed
+- Suture crashed when the quick history window opened, or a search changed, while another program such as an input method, a translator or a screen reader was reading its windows.
+
 ## [v0.3.0] - 2026-12-23
 
 ### Added

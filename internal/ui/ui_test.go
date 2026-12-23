@@ -386,3 +386,35 @@ func TestUpdate(t *testing.T) {
 	has(t, tt, a.tr().UpdateDownload)
 	hasNot(t, tt, a.tr().UpdateInstall)
 }
+
+// Input methods, translators and screen readers read a window through the
+// accessibility API at any time, also between a change and the next frame.
+func TestAccessibilityBetweenFrames(t *testing.T) {
+	a := testApp(t)
+	quick := ui.NewTester(a.buildQuick, 720, 520)
+	quick.AccessAll()
+	a.resetQuick() // as the shortcut does before the window shows
+	quick.AccessAll()
+	quick.Frame()
+	a.quick.query = "账号"
+	quick.Frame()
+	a.resetQuick()
+	quick.AccessAll()
+
+	// Copied after the clock was set back by a day.
+	a.eng.History().Add(history.Entry{ID: "back", Time: time.Now().Add(-24 * time.Hour).UnixMilli(), Local: true, Kind: history.KindText, Text: "back", MIME: "text/plain"}, []byte("back"))
+	main := ui.NewTester(a.buildRoot, 1120, 760)
+	for name, change := range map[string]func(){
+		"search":  func() { a.setQuery("账号") },
+		"clear":   func() { a.setQuery("") },
+		"locate":  func() { a.locate("account") },
+		"locate2": func() { a.locate("last") },
+		"leave":   a.leaveLocated,
+	} {
+		t.Log(name)
+		change()
+		main.AccessAll()
+		main.Frame()
+		main.AccessAll()
+	}
+}

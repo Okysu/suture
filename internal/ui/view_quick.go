@@ -19,7 +19,7 @@ type quickState struct {
 	query  string
 	input  ui.Handle
 	chosen string
-	list   ui.ListState
+	list   *ui.ListState
 	set    rowSet
 	status string // a copy in progress, or why it failed
 	failed bool
@@ -66,7 +66,7 @@ func (a *App) toggleQuick() {
 func (a *App) resetQuick() {
 	q := &a.quick
 	q.query, q.chosen, q.status, q.failed = "", "", "", false
-	q.list, q.set = ui.ListState{}, rowSet{}
+	q.list, q.set = newList(), rowSet{}
 }
 
 func (a *App) hideQuick() {
@@ -132,7 +132,7 @@ func (a *App) buildQuick(c *ui.Context) {
 			input := ui.TextInputBase(c, &q.query).Bind(&q.input).Grow(1).FocusRing(false).FontSize(19).TextColor(tk.Text).
 				Placeholder(m.Search).PlaceholderColor(tk.TextTertiary).Label(m.Search)
 			if input.Changed() {
-				q.list, q.chosen, q.status = ui.ListState{}, "", ""
+				q.list, q.chosen, q.status = newList(), "", ""
 			}
 			if input.Submitted() && q.chosen != "" {
 				a.chooseQuick(q.chosen)
@@ -146,9 +146,9 @@ func (a *App) buildQuick(c *ui.Context) {
 				empty(c, tk, lucide.Clipboard(), m.EmptyTitle, m.EmptyHint)
 			}
 		} else {
-			q.set.bind(&q.list)
+			q.set.bind(q.list)
 			terms := history.Terms(q.query)
-			ui.List(c, &q.list, len(q.set.rows), func(i int) {
+			ui.List(c, q.list, len(q.set.rows), func(i int) {
 				if i < len(q.set.rows) {
 					a.quickRow(c, tk, q.set.rows[i].entry, terms, cfg.MaskSecrets)
 				}

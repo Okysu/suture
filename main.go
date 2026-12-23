@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 
 	"github.com/okysu/suture/internal/config"
 	"github.com/okysu/suture/internal/engine"
@@ -21,6 +22,9 @@ func main() {
 		if f, err := os.OpenFile(filepath.Join(logDir, "suture.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 			log.SetOutput(f)
 			defer f.Close()
+			// A windowed app has no console: without this, what made it
+			// crash is lost.
+			_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		}
 	}
 

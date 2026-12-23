@@ -76,6 +76,7 @@ func newApp(eng *engine.Engine) *App {
 		systemLocale: detectSystemLocale(),
 		iconSource:   icon,
 		timeline:     newTimelineState(),
+		quick:        quickState{list: newList()},
 		settings:     settingsState{drafts: map[string]*draft{}},
 	}
 }

@@ -47,6 +47,7 @@ func (f filterID) shows(e *history.Entry) bool {
 
 // timelineRow is a day's heading or a copy.
 type timelineRow struct {
+	again int // how often the day came before
 	day   string
 	entry *history.Entry
 }
@@ -64,13 +65,13 @@ type timelineState struct {
 	search ui.Handle
 
 	chosen string // the entry the arrow keys are on
-	list   ui.ListState
+	list   *ui.ListState
 	set    rowSet
 
 	// Locating shows an entry in the whole timeline, among what was copied
 	// around it, and keeps the search to go back to.
 	located     string
-	locatedList ui.ListState
+	locatedList *ui.ListState
 	locatedSet  rowSet
 	scroll      bool // to the located entry, once it is laid out
 
@@ -81,7 +82,7 @@ type timelineState struct {
 }
 
 func newTimelineState() timelineState {
-	return timelineState{revealed: map[string]bool{}, thumbs: map[string]*ui.Bitmap{}}
+	return timelineState{list: newList(), locatedList: newList(), revealed: map[string]bool{}, thumbs: map[string]*ui.Bitmap{}}
 }
 
 // fill brings the set up to date with the history.
@@ -94,7 +95,7 @@ func (s *rowSet) fill(a *App, query string, filter filterID, days bool) {
 	entries, _ := a.eng.History().All()
 	terms := history.Terms(query)
 	s.key, s.rows, s.hits = key, nil, 0
-	last := ""
+	last, seen := "", map[string]int{}
 	for _, e := range entries {
 		if !filter.shows(e) || len(terms) > 0 && !e.Matches(terms) {
 			continue
@@ -102,7 +103,9 @@ func (s *rowSet) fill(a *App, query string, filter filterID, days bool) {
 		if days {
 			if d := a.dayLabel(time.UnixMilli(e.Time), now); d != last {
 				last = d
-				s.rows = append(s.rows, timelineRow{day: d})
+				// The same day comes twice when the clock was set back.
+				s.rows = append(s.rows, timelineRow{day: d, again: seen[d]})
+				seen[d]++
 			}
 		}
 		s.rows = append(s.rows, timelineRow{entry: e})
@@ -134,20 +137,26 @@ func (s *rowSet) step(id string, delta int) (string, int) {
 }
 
 func (s *rowSet) bind(list *ui.ListState) {
+	rows := s.rows // those of this frame, whatever the set holds later
 	list.Key = func(i int) any {
-		if e := s.rows[i].entry; e != nil {
+		if e := rows[i].entry; e != nil {
 			return e.ID
 		}
-		return "day " + s.rows[i].day
+		return fmt.Sprint("day ", rows[i].again, " ", rows[i].day)
 	}
-	list.Header = func(i int) bool { return s.rows[i].entry == nil }
+	list.Header = func(i int) bool { return rows[i].entry == nil }
 }
+
+// newList starts a list afresh. The last frame, which accessibility clients
+// such as input methods read at any time, points to the state it was built
+// with: that must be replaced, never cleared.
+func newList() *ui.ListState { return new(ui.ListState) }
 
 func (a *App) setQuery(q string) {
 	t := &a.timeline
 	t.query = q
 	t.located, t.chosen = "", ""
-	t.list = ui.ListState{}
+	t.list = newList()
 	if t.filter == filterHub {
 		t.filter = filterAll
 	}
@@ -161,7 +170,7 @@ func (a *App) locate(id string) {
 	}
 	a.page = pageHistory
 	t.located, t.chosen = id, id
-	t.locatedList = ui.ListState{}
+	t.locatedList = newList()
 	t.scroll = true
 }
 
@@ -169,7 +178,7 @@ func (a *App) leaveLocated() {
 	a.timeline.located = ""
 	if a.timeline.query == "" {
 		a.timeline.chosen = ""
-		a.timeline.list = ui.ListState{}
+		a.timeline.list = newList()
 	}
 }
 
@@ -243,9 +252,9 @@ func (a *App) buildTimeline(c *ui.Context, tk *theme.Tokens, snap engine.Snapsho
 	if t.located != "" && a.eng.History().Get(t.located) == nil {
 		a.leaveLocated()
 	}
-	set, list := &t.set, &t.list
+	set, list := &t.set, t.list
 	if t.located != "" {
-		set, list = &t.locatedSet, &t.locatedList
+		set, list = &t.locatedSet, t.locatedList
 		set.fill(a, "", filterAll, true)
 	} else if t.filter != filterHub {
 		set.fill(a, t.query, t.filter, true)
@@ -307,7 +316,7 @@ func (a *App) buildTimeline(c *ui.Context, tk *theme.Tokens, snap engine.Snapsho
 						a.setQuery("")
 					}
 					t.filter, t.chosen = f, ""
-					t.list = ui.ListState{}
+					t.list = newList()
 				}
 			}
 		})
