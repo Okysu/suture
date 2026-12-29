@@ -37,11 +37,13 @@ type PeerConn struct {
 	Caps        []string
 	DialAddr    string // the address dialed; empty when the peer dialed
 
-	raw     stdnet.Conn
-	inputCh chan protocol.Frame // KVM input & screen switching: always written first
-	sendCh  chan protocol.Frame // bulk traffic (clipboard chunks, hub, topology)
-	done    chan struct{}
-	once    sync.Once
+	ConnectedAt time.Time
+
+	raw    stdnet.Conn
+	inputQ *frameQueue         // KVM input & screen switching: always written first
+	sendCh chan protocol.Frame // bulk traffic (clipboard chunks, hub, topology)
+	done   chan struct{}
+	once   sync.Once
 }
 
 func newPeerConn(c stdnet.Conn) *PeerConn {
@@ -65,8 +67,9 @@ func newPeerConn(c stdnet.Conn) *PeerConn {
 	p := &PeerConn{
 		RemoteAddr:  c.RemoteAddr().String(),
 		Fingerprint: fp,
+		ConnectedAt: time.Now(),
 		raw:         c,
-		inputCh:     make(chan protocol.Frame, 1024),
+		inputQ:      newFrameQueue(1024, 1<<20),
 		sendCh:      make(chan protocol.Frame, 512),
 		done:        make(chan struct{}),
 	}
@@ -89,16 +92,15 @@ func isInputFrame(t protocol.MsgType) bool {
 func (p *PeerConn) writeLoop() {
 	bw := bufio.NewWriterSize(p.raw, 64*1024)
 	for {
-		var f protocol.Frame
 		// Input frames always go first, so a large clipboard transfer never
 		// delays (or drops) mouse and keyboard events behind it.
-		select {
-		case f = <-p.inputCh:
-		default:
+		f, ok := p.inputQ.pop()
+		if !ok {
 			select {
 			case <-p.done:
 				return
-			case f = <-p.inputCh:
+			case <-p.inputQ.ready:
+				continue
 			case f = <-p.sendCh:
 			}
 		}
@@ -108,7 +110,7 @@ func (p *PeerConn) writeLoop() {
 		}
 		// Coalesce queued input into one flush; flush input immediately even
 		// when bulk frames are still waiting.
-		if len(p.inputCh) == 0 && (isInputFrame(f.Type) || len(p.sendCh) == 0) {
+		if p.inputQ.empty() && (isInputFrame(f.Type) || len(p.sendCh) == 0) {
 			if err := bw.Flush(); err != nil {
 				p.Close()
 				return
@@ -132,29 +134,41 @@ func (p *PeerConn) heartbeatLoop() {
 
 // Send queues a raw frame to the peer.
 func (p *PeerConn) Send(msgType protocol.MsgType, payload []byte) error {
-	ch := p.sendCh
-	if isInputFrame(msgType) {
-		ch = p.inputCh
-	}
 	frame := protocol.Frame{Type: msgType, Payload: payload}
+	if isInputFrame(msgType) {
+		return p.sendInput(frame)
+	}
 	select {
 	case <-p.done:
-		return errors.New("net: peer connection closed")
-	case ch <- frame:
+		return errClosed
+	case p.sendCh <- frame:
 		return nil
+	case <-time.After(3 * time.Second):
+		return errors.New("net: send timeout")
+	}
+}
+
+var errClosed = errors.New("net: peer connection closed")
+
+func (p *PeerConn) sendInput(frame protocol.Frame) error {
+	select {
+	case <-p.done:
+		return errClosed
 	default:
-		// Drop high-frequency moves and heartbeats if the lane is saturated
-		// rather than blocking KVM; the next move carries the latest position.
-		switch msgType {
-		case protocol.MsgMouseMove, protocol.MsgMouseMoveRel, protocol.MsgHeartbeat:
-			return nil
-		}
+	}
+	if p.inputQ.push(frame) || frame.Type == protocol.MsgHeartbeat {
+		return nil
+	}
+	timeout := time.After(3 * time.Second)
+	for {
 		select {
 		case <-p.done:
-			return errors.New("net: peer connection closed")
-		case ch <- frame:
-			return nil
-		case <-time.After(3 * time.Second):
+			return errClosed
+		case <-p.inputQ.space:
+			if p.inputQ.push(frame) {
+				return nil
+			}
+		case <-timeout:
 			return errors.New("net: send timeout")
 		}
 	}
@@ -186,11 +200,37 @@ func (p *PeerConn) Done() <-chan struct{} {
 	return p.done
 }
 
-// ReadLoop reads frames until the connection closes and invokes handler.
+// ReadLoop reads frames until the connection closes and invokes handler, in
+// order and on this goroutine. Reading goes on while the handler is busy, so
+// that pointer moves which arrive meanwhile are merged instead of replayed.
 // Heartbeats are consumed here. Once the peer has sent one, silence longer
 // than HeartbeatTimeout closes the connection (older peers without
 // heartbeats are never timed out).
 func (p *PeerConn) ReadLoop(handler func(p *PeerConn, frame protocol.Frame)) {
+	q := newFrameQueue(4096, 32<<20)
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		p.readFrames(q)
+	}()
+	for {
+		frame, ok := q.pop()
+		if ok {
+			handler(p, frame)
+			continue
+		}
+		select {
+		case <-q.ready:
+		case <-readDone:
+			if q.empty() {
+				return
+			}
+		}
+	}
+}
+
+func (p *PeerConn) readFrames(q *frameQueue) {
+	defer p.Close()
 	br := bufio.NewReaderSize(p.raw, 64*1024)
 	sendsHeartbeats := false
 	for {
@@ -199,14 +239,19 @@ func (p *PeerConn) ReadLoop(handler func(p *PeerConn, frame protocol.Frame)) {
 		}
 		frame, err := protocol.ReadFrame(br)
 		if err != nil {
-			p.Close()
 			return
 		}
 		if frame.Type == protocol.MsgHeartbeat {
 			sendsHeartbeats = true
 			continue
 		}
-		handler(p, frame)
+		for !q.push(frame) { // wait for the handler to catch up
+			select {
+			case <-p.done:
+				return
+			case <-q.space:
+			}
+		}
 	}
 }
 
@@ -223,6 +268,9 @@ type Server struct {
 
 	// OnData takes a data connection and the token it came with.
 	OnData func(token string, c stdnet.Conn)
+	// LocalInfo, if set, returns what to tell a new peer about this device,
+	// whose name and screen size may have changed since the server started.
+	LocalInfo func() protocol.Hello
 }
 
 // NewServer creates a Suture KVM & Clipboard server.
@@ -317,13 +365,17 @@ func (s *Server) handleConn(c stdnet.Conn) {
 		return
 	}
 
+	info := s.localInfo
+	if s.LocalInfo != nil {
+		info = s.LocalInfo()
+	}
 	ack := protocol.HelloAck{
 		Accepted:   hello.Version == protocol.ProtocolVersion,
-		DeviceID:   s.localInfo.DeviceID,
-		DeviceName: s.localInfo.DeviceName,
-		OS:         s.localInfo.OS,
-		Width:      s.localInfo.Width,
-		Height:     s.localInfo.Height,
+		DeviceID:   info.DeviceID,
+		DeviceName: info.DeviceName,
+		OS:         info.OS,
+		Width:      info.Width,
+		Height:     info.Height,
 		Caps:       []string{protocol.CapData},
 	}
 	if !ack.Accepted {

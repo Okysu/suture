@@ -47,6 +47,7 @@ type Snapshot struct {
 	ActiveScreenID string
 	CursorLocked   bool
 	InputError     string
+	InputAccess    string // the macOS permission that InputError is about, if any
 	LastError      string
 	Peers          []PeerStatus
 	KnownPeers     []config.KnownPeer
@@ -79,26 +80,47 @@ type Engine struct {
 	kbdTargetID         string // Screen receiving THIS device's keyboard (Unified Keyboard)
 	remoteCursorX       int32
 	remoteCursorY       int32
+	arrival             arrival        // how the pointer got to activeScreenID
+	exitX, exitY        int32          // where the pointer left this screen
+	heldButtons         map[uint8]bool // pressed here for the remote screen
+	grabRetryAt         time.Time      // no new attempt to grab the input before this
 	cursorLocked        bool
 	running             bool
 	inputErr            string
+	inputAccess         string
 	lastErr             string
+	grabErr             string // lastErr, if it is about a failed grab
 	historyErr          string // why the history is not saved
 	lockKeySuspended    atomic.Bool
 	seqID               uint64
 	edgePendingTo       string
 	edgeHitAt           time.Time
-	injectorID          string // Peer currently injecting input into this device
+	injector            *snet.PeerConn // Peer currently injecting input into this device
+	pointerOwner        *snet.PeerConn // Peer whose pointer is on this screen
+	ownerMovedAt        time.Time
+	injectedAt          time.Time // when a peer last moved the pointer here
+
+	// inputMu makes each hand-over of the pointer, and each event that depends
+	// on who has it, one step. It is taken before mu.
+	inputMu sync.Mutex
+
+	offerMu  sync.Mutex
+	offers   []protocol.ClipOffer
+	offering bool
 
 	saveMu sync.Mutex
 	ipMu   sync.Mutex
 	ips    []string
 	ipsAt  time.Time
+	ipScan bool // a scan is running
 
 	cancel   context.CancelFunc
 	onChange func()
 	refused  func(err error)
 }
+
+// newBackend is replaced in tests.
+var newBackend = input.NewBackend
 
 // New constructs a Suture Engine from config.
 func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
@@ -117,17 +139,21 @@ func New(cfg *config.Config, cfgPath string, onChange func()) (*Engine, error) {
 		suppressedAutoPeers: make(map[string]bool),
 		activeScreenID:      cfg.DeviceID,
 		kbdTargetID:         cfg.DeviceID,
+		heldButtons:         make(map[uint8]bool),
 		onChange:            onChange,
 	}
 
 	// Initialize OS input backend (non-fatal if headless/display unavailable so UI still starts).
-	backend, err := input.NewBackend()
-	var sw, sh = 1920, 1080
+	backend, err := newBackend()
+	var sw, sh int // unknown: keep what was saved
 	if err != nil {
 		e.inputErr = err.Error()
 	} else {
 		e.inputBackend = backend
 		sw, sh = backend.ScreenSize()
+		if n, ok := backend.(input.StatusNotifier); ok {
+			n.SetStatusFunc(e.onInputStatus)
+		}
 	}
 
 	e.topo.LoadPlacements(cfg.Screens)
@@ -273,12 +299,12 @@ func (e *Engine) Start() error {
 	}
 
 	if e.inputBackend != nil {
+		e.setInputErr(nil)
 		if err := e.inputBackend.Start(ctx, e.onLocalInputEvent); err != nil {
 			log.Printf("[suture] input backend: %v", err)
-			e.mu.Lock()
-			e.inputErr = err.Error()
-			e.mu.Unlock()
+			e.setInputErr(err)
 		}
+		go e.watchScreenSize(ctx)
 	}
 
 	// Symmetric P2P: EVERY device listens for incoming peer connections so either
@@ -294,7 +320,7 @@ func (e *Engine) Start() error {
 	}
 
 	// If user previously connected to a peer address, dial it in the background.
-	if savedHost != "" {
+	if savedHost != "" && !e.connectedTo(savedHost) {
 		go e.dialPeerOnce(ctx, savedHost)
 	}
 
@@ -304,6 +330,7 @@ func (e *Engine) Start() error {
 
 // Stop halts networking, releases any input grabs, and disconnects peers.
 func (e *Engine) Stop() {
+	e.inputMu.Lock()
 	e.mu.Lock()
 	cancel := e.cancel
 	e.cancel = nil
@@ -315,6 +342,8 @@ func (e *Engine) Stop() {
 		peers = append(peers, p)
 	}
 	e.peers = make(map[string]*snet.PeerConn)
+	e.injector, e.pointerOwner = nil, nil
+	clear(e.heldButtons)
 	e.mu.Unlock()
 
 	if cancel != nil {
@@ -326,6 +355,7 @@ func (e *Engine) Stop() {
 		_ = e.inputBackend.SetGrabbed(false)
 	}
 	e.setIdleHidden(false)
+	e.inputMu.Unlock()
 	for _, p := range peers {
 		p.Close()
 		e.topo.SetOnline(p.DeviceID, false)
@@ -348,12 +378,12 @@ func (e *Engine) Close() {
 }
 
 func (e *Engine) localHello() protocol.Hello {
-	sw, sh := 1920, 1080
-	if e.inputBackend != nil {
-		sw, sh = e.inputBackend.ScreenSize()
-	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
+	sw, sh := 1920, 1080
+	if sc, ok := e.topo.Get(e.cfg.DeviceID); ok {
+		sw, sh = sc.Width, sc.Height
+	}
 	return protocol.Hello{
 		Version:    protocol.ProtocolVersion,
 		DeviceID:   e.cfg.DeviceID,
@@ -388,6 +418,7 @@ func (e *Engine) startHost(ctx context.Context) error {
 		e.onPeerDisconnected,
 	)
 	srv.OnData = e.clipMgr.HandleDataConn
+	srv.LocalInfo = e.localHello
 	return srv.Start(ctx)
 }
 
@@ -441,6 +472,12 @@ func (e *Engine) dialPeerOnce(ctx context.Context, addr string) {
 func (e *Engine) onPeerConnected(peer *snet.PeerConn) {
 	e.mu.Lock()
 	if old, ok := e.peers[peer.DeviceID]; ok && old != peer {
+		if e.crossedLocked(old, peer) {
+			delete(e.dialingPeers, peer.DeviceID)
+			e.mu.Unlock()
+			peer.Close()
+			return
+		}
 		old.Close()
 	}
 	e.peers[peer.DeviceID] = peer
@@ -472,19 +509,17 @@ func (e *Engine) onPeerConnected(peer *snet.PeerConn) {
 		_ = peer.SendJSON(protocol.MsgHubSync, meta)
 	}
 
-	// If we are Host, broadcast the canonical 2D screen topology to all clients
-	// so every device sees the exact same Left/Right/Top/Bottom arrangement.
-	e.mu.RLock()
-	isHost := e.cfg.Role == config.RoleHost
-	e.mu.RUnlock()
-	if isHost {
+	// Every device must see the same arrangement of screens. Only one of the two
+	// may send its own: if both did, they would just swap them, and an edge would
+	// lead to the other screen on one device and nowhere, or back, on the other.
+	if e.localID() < peer.DeviceID {
 		e.broadcastTopology()
 	}
 
 	// Until a peer moves onto this screen its pointer is unused: hide it. The
 	// local mouse, or a peer entering, brings it back.
 	e.mu.RLock()
-	idle := e.injectorID == "" && e.activeScreenID == e.cfg.DeviceID
+	idle := e.pointerOwner == nil && e.activeScreenID == e.cfg.DeviceID
 	e.mu.RUnlock()
 	if idle && e.inputBackend != nil {
 		e.setIdleHidden(true)
@@ -493,330 +528,89 @@ func (e *Engine) onPeerConnected(peer *snet.PeerConn) {
 	e.notify()
 }
 
+// crossedLocked reports whether two devices that dialed each other at the same
+// time have to drop the newer connection. Both must decide alike, or each
+// closes the connection that the other one keeps.
+func (e *Engine) crossedLocked(old, peer *snet.PeerConn) bool {
+	dialedOld, dialedNew := old.DialAddr != "", peer.DialAddr != ""
+	select {
+	case <-old.Done():
+		return false
+	default:
+	}
+	if dialedOld == dialedNew || time.Since(old.ConnectedAt) > 3*time.Second {
+		return false
+	}
+	return dialedOld == (e.cfg.DeviceID < peer.DeviceID)
+}
+
+func (e *Engine) connectedTo(addr string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	for _, p := range e.peers {
+		if p.DialAddr == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) localID() string {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.cfg.DeviceID
+}
+
+// watchScreenSize follows changes of resolution and of the connected displays,
+// which move the edges that lead to other screens.
+func (e *Engine) watchScreenSize(ctx context.Context) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		w, h := e.inputBackend.ScreenSize()
+		if !e.topo.Resize(e.localID(), w, h) {
+			continue
+		}
+		e.persistTopology()
+		e.sendScreenInfo()
+		e.notify()
+	}
+}
+
+// sendScreenInfo tells all peers the name and the screen size of this device.
+func (e *Engine) sendScreenInfo() {
+	h := e.localHello()
+	e.broadcastJSON(protocol.MsgScreenInfo, protocol.ScreenInfo{
+		DeviceID: h.DeviceID, DeviceName: h.DeviceName, Width: h.Width, Height: h.Height,
+	})
+}
+
 func (e *Engine) broadcastTopology() {
 	e.broadcastJSON(protocol.MsgTopologyUpdate, e.topo.ExportPlacements())
 }
 
-func (e *Engine) onPeerDisconnected(peer *snet.PeerConn) {
-	e.mu.Lock()
-	if cur, ok := e.peers[peer.DeviceID]; ok && cur == peer {
-		delete(e.peers, peer.DeviceID)
-	}
-	needUngrab := e.activeScreenID == peer.DeviceID
-	if needUngrab {
-		e.activeScreenID = e.cfg.DeviceID
-	}
-	needKbdUngrab := e.kbdTargetID == peer.DeviceID
-	if needKbdUngrab {
-		e.kbdTargetID = e.cfg.DeviceID
-	}
-	// If this peer was driving our input, keys/buttons it pressed must not
-	// stay held just because the connection died before its ScreenLeave.
-	wasInjecting := e.injectorID == peer.DeviceID
-	if wasInjecting {
-		e.injectorID = ""
-	}
-	lastPeer := len(e.peers) == 0
-	e.mu.Unlock()
-
-	if e.inputBackend != nil {
-		if needUngrab || needKbdUngrab || wasInjecting {
-			e.inputBackend.ReleaseAllKeys()
-		}
-		if wasInjecting || lastPeer {
-			e.setIdleHidden(false)
-		}
-		if needUngrab {
-			_ = e.inputBackend.SetGrabbed(false)
-		} else if needKbdUngrab {
-			_ = e.inputBackend.SetKeyboardGrabbed(false)
-		}
-	}
-	e.topo.SetOnline(peer.DeviceID, false)
-	e.notify()
-}
-
-func (e *Engine) onLocalInputEvent(ev input.CapturedEvent) {
-	e.mu.Lock()
-	localID := e.cfg.DeviceID
-	activeID := e.activeScreenID
-	kbdID := e.kbdTargetID
-	locked := e.cursorLocked
-	unifiedKbd := e.cfg.UnifiedKeyboard
-	lockKey := LockKeys[e.cfg.LockCursorKey]
-	e.mu.Unlock()
-
-	// Lock cursor toggle (ScrollLock by default)
-	if ev.Kind == input.EventKey && ev.Down && lockKey != 0 && ev.Key == lockKey && !e.lockKeySuspended.Load() {
-		e.ToggleCursorLock()
-		return
-	}
-
-	// Real physical click on the local screen claims global focus so ALL connected
-	// keyboards (including remote ones with Unified Keyboard) now type here!
-	if ev.Kind == input.EventLocalClick {
-		if kbdID != localID {
-			e.mu.Lock()
-			e.kbdTargetID = localID
-			e.mu.Unlock()
-			if e.inputBackend != nil {
-				_ = e.inputBackend.SetKeyboardGrabbed(false)
-			}
-		}
-		if unifiedKbd {
-			e.broadcastJSON(protocol.MsgFocusChange, protocol.FocusChange{TargetDeviceID: localID})
-		}
-		return
-	}
-
-	// Symmetric P2P: mouse is currently on our LOCAL screen.
-	if activeID == localID {
-		// Unified Keyboard: even while our mouse stays on our local screen, if global
-		// focus is on a remote peer (e.g. you clicked Windows with Windows's mouse),
-		// forward our local keyboard straight to that peer!
-		if ev.Kind == input.EventKey && kbdID != localID {
-			e.mu.RLock()
-			kPeer := e.peers[kbdID]
-			e.mu.RUnlock()
-			if kPeer != nil {
-				_ = kPeer.Send(protocol.MsgKeyEvent, protocol.EncodeKeyEvent(protocol.KeyEvent{
-					Key:       ev.Key,
-					ScanCode:  ev.ScanCode,
-					Modifiers: ev.Modifiers,
-					Down:      ev.Down,
-				}))
-			}
-			return
-		}
-
-		if ev.Kind == input.EventCursorPos && !locked {
-			if tr, ok := e.topo.CheckEdgeTransition(localID, ev.X, ev.Y); ok {
-				if e.allowEdgeSwitch(tr.ToID) {
-					e.switchActiveScreen(tr)
-				}
-			} else {
-				e.resetEdgePending()
-			}
-		}
-		return
-	}
-
-	// Case 2: Cursor is controlling a REMOTE screen (local input is grabbed)
-	e.mu.RLock()
-	peer := e.peers[activeID]
-	e.mu.RUnlock()
-	if peer == nil {
-		e.returnToLocalScreen(960, 540)
-		return
-	}
-
-	switch ev.Kind {
-	case input.EventMouseDelta:
-		e.mu.Lock()
-		nx := e.remoteCursorX + ev.DX
-		ny := e.remoteCursorY + ev.DY
-		sc, ok := e.topo.Get(activeID)
-		if ok {
-			if nx < 0 {
-				nx = 0
-			} else if nx >= int32(sc.Width) {
-				nx = int32(sc.Width) - 1
-			}
-			if ny < 0 {
-				ny = 0
-			} else if ny >= int32(sc.Height) {
-				ny = int32(sc.Height) - 1
-			}
-		}
-		e.remoteCursorX = nx
-		e.remoteCursorY = ny
-		e.mu.Unlock()
-
-		// Check if virtual remote cursor crossed an edge back to local or another screen!
-		if !locked {
-			if tr, crossed := e.topo.CheckEdgeTransition(activeID, nx, ny); crossed {
-				if e.allowEdgeSwitch(tr.ToID) {
-					e.switchActiveScreen(tr)
-					return
-				}
-			} else {
-				e.resetEdgePending()
-			}
-		}
-
-		_ = peer.Send(protocol.MsgMouseMove, protocol.EncodeMouseMove(protocol.MouseMove{X: nx, Y: ny}))
-
-	case input.EventMouseButton:
-		_ = peer.Send(protocol.MsgMouseButton, protocol.EncodeMouseButton(protocol.MouseButton{
-			Button: ev.Button,
-			Down:   ev.Down,
-		}))
-
-	case input.EventMouseWheel:
-		_ = peer.Send(protocol.MsgMouseWheel, protocol.EncodeMouseWheel(protocol.MouseWheel{
-			DX: ev.DX,
-			DY: ev.DY,
-		}))
-
-	case input.EventKey:
-		_ = peer.Send(protocol.MsgKeyEvent, protocol.EncodeKeyEvent(protocol.KeyEvent{
-			Key:       ev.Key,
-			ScanCode:  ev.ScanCode,
-			Modifiers: ev.Modifiers,
-			Down:      ev.Down,
-		}))
-	}
-}
-
-func (e *Engine) switchActiveScreen(tr topology.Transition) {
-	e.mu.Lock()
-	localID := e.cfg.DeviceID
-	prevID := e.activeScreenID
-	e.seqID++
-	seq := e.seqID
-	prevPeer := e.peers[prevID]
-	nextPeer := e.peers[tr.ToID]
-	e.activeScreenID = tr.ToID
-	e.kbdTargetID = tr.ToID
-	e.remoteCursorX = tr.TargetX
-	e.remoteCursorY = tr.TargetY
-	unifiedKbd := e.cfg.UnifiedKeyboard
-	e.mu.Unlock()
-
-	if prevID != localID && prevPeer != nil {
-		_ = prevPeer.SendJSON(protocol.MsgScreenLeave, protocol.ScreenLeave{SequenceID: seq})
-	}
-
-	if tr.ToID == localID {
-		// Returning to local screen
-		if e.inputBackend != nil {
-			_ = e.inputBackend.SetGrabbed(false)
-			_ = e.inputBackend.WarpCursor(tr.TargetX, tr.TargetY)
-		}
-	} else if nextPeer != nil {
-		// Entering remote screen
-		if e.inputBackend != nil {
-			if err := e.inputBackend.SetGrabbed(true); err != nil {
-				log.Printf("[suture] SetGrabbed(true) error: %v", err)
-				e.mu.Lock()
-				e.lastErr = err.Error()
-				e.activeScreenID = localID
-				e.kbdTargetID = localID
-				e.mu.Unlock()
-				e.notify()
-				return
-			}
-		}
-		_ = nextPeer.SendJSON(protocol.MsgScreenEnter, protocol.ScreenEnter{
-			X:          tr.TargetX,
-			Y:          tr.TargetY,
-			NormX:      tr.NormX,
-			NormY:      tr.NormY,
-			SequenceID: seq,
-		})
-	}
-
-	if unifiedKbd {
-		e.broadcastJSON(protocol.MsgFocusChange, protocol.FocusChange{TargetDeviceID: tr.ToID})
-	}
-
-	e.notify()
-}
-
-func (e *Engine) returnToLocalScreen(x, y int32) {
-	e.mu.Lock()
-	e.activeScreenID = e.cfg.DeviceID
-	e.mu.Unlock()
-	if e.inputBackend != nil {
-		_ = e.inputBackend.SetGrabbed(false)
-		_ = e.inputBackend.WarpCursor(x, y)
-	}
-	e.notify()
-}
-
-// setIdleHidden hides or shows this machine's pointer when a peer's pointer
-// leaves or enters it, on backends that support it.
-func (e *Engine) setIdleHidden(hidden bool) {
-	if h, ok := e.inputBackend.(input.IdleHider); ok {
-		if err := h.SetIdleHidden(hidden); err != nil {
-			log.Printf("[suture] SetIdleHidden(%v) error: %v", hidden, err)
-		}
-	}
-}
-
 func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
-	switch frame.Type {
-	case protocol.MsgScreenEnter, protocol.MsgMouseButton, protocol.MsgKeyEvent:
-		e.mu.Lock()
-		e.injectorID = peer.DeviceID
-		e.mu.Unlock()
+	if e.onPeerInput(peer, frame) {
+		return
 	}
-
 	switch frame.Type {
-	case protocol.MsgScreenEnter:
-		var enter protocol.ScreenEnter
-		if protocol.DecodeJSON(frame.Payload, &enter) == nil && e.inputBackend != nil {
-			_ = e.inputBackend.InjectMouseMove(enter.X, enter.Y)
-			e.setIdleHidden(false)
-		}
-
-	case protocol.MsgScreenLeave:
-		if e.inputBackend != nil {
-			e.inputBackend.ReleaseAllKeys()
-			e.setIdleHidden(true)
-		}
-
-	case protocol.MsgMouseMove:
-		if e.inputBackend != nil {
-			if mv, err := protocol.DecodeMouseMove(frame.Payload); err == nil {
-				_ = e.inputBackend.InjectMouseMove(mv.X, mv.Y)
-			}
-		}
-
-	case protocol.MsgMouseMoveRel:
-		if e.inputBackend != nil {
-			if mv, err := protocol.DecodeMouseMoveRel(frame.Payload); err == nil {
-				_ = e.inputBackend.InjectMouseRel(mv.DX, mv.DY)
-			}
-		}
-
-	case protocol.MsgMouseButton:
-		if e.inputBackend != nil {
-			if mb, err := protocol.DecodeMouseButton(frame.Payload); err == nil {
-				_ = e.inputBackend.InjectMouseButton(mb.Button, mb.Down)
-			}
-		}
-
-	case protocol.MsgMouseWheel:
-		if e.inputBackend != nil {
-			if mw, err := protocol.DecodeMouseWheel(frame.Payload); err == nil {
-				_ = e.inputBackend.InjectMouseWheel(mw.DX, mw.DY)
-			}
-		}
-
-	case protocol.MsgKeyEvent:
-		if e.inputBackend != nil {
-			if ke, err := protocol.DecodeKeyEvent(frame.Payload); err == nil {
-				if err := e.inputBackend.InjectKey(ke); err != nil {
-					log.Printf("[suture] InjectKey error: %v", err)
-				}
-			}
-		}
-
-	case protocol.MsgFocusChange:
-		var fc protocol.FocusChange
-		if protocol.DecodeJSON(frame.Payload, &fc) == nil && fc.TargetDeviceID != "" {
-			e.handleRemoteFocusChange(fc.TargetDeviceID)
-		}
-
 	case protocol.MsgScreenInfo:
 		var info protocol.ScreenInfo
 		if protocol.DecodeJSON(frame.Payload, &info) == nil {
 			// Snapshot reads peer fields under e.mu.
 			e.mu.Lock()
 			peer.DeviceName = info.DeviceName
+			if info.Width > 0 && info.Height > 0 { // older versions send 0
+				peer.Width, peer.Height = info.Width, info.Height
+			}
 			e.mu.Unlock()
 			e.topo.Rename(peer.DeviceID, info.DeviceName)
+			e.topo.Resize(peer.DeviceID, info.Width, info.Height)
 			e.persistTopology()
 			e.notify()
 		}
@@ -824,7 +618,7 @@ func (e *Engine) onPeerFrame(peer *snet.PeerConn, frame protocol.Frame) {
 	case protocol.MsgClipOffer:
 		var offer protocol.ClipOffer
 		if protocol.DecodeJSON(frame.Payload, &offer) == nil && e.clipboardEnabled() {
-			e.clipMgr.HandleRemoteOffer(offer)
+			e.queueOffer(offer)
 		}
 
 	case protocol.MsgClipRequest:
@@ -930,10 +724,7 @@ func (e *Engine) UpdateDeviceName(name string) {
 	e.topo.Rename(localID, name)
 	e.clipMgr.UpdateConfig(name, stagingDir, lazy)
 	e.discovery.UpdateSelf(name, role, port)
-	e.broadcastJSON(protocol.MsgScreenInfo, protocol.ScreenInfo{
-		DeviceID:   localID,
-		DeviceName: name,
-	})
+	e.sendScreenInfo()
 	e.saveConfig()
 	e.notify()
 }
@@ -987,33 +778,6 @@ func (e *Engine) UpdateClipboardSettings(enabled, lazy bool, stagingDir string) 
 	e.clipMgr.UpdateConfig(name, dir, lazy)
 	e.saveConfig()
 	e.notify()
-}
-
-func (e *Engine) allowEdgeSwitch(toID string) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delay := time.Duration(e.cfg.SwitchDelayMs) * time.Millisecond
-	if delay <= 0 {
-		e.edgePendingTo = ""
-		return true
-	}
-	now := time.Now()
-	if e.edgePendingTo != toID {
-		e.edgePendingTo = toID
-		e.edgeHitAt = now
-		return false
-	}
-	if now.Sub(e.edgeHitAt) >= delay {
-		e.edgePendingTo = ""
-		return true
-	}
-	return false
-}
-
-func (e *Engine) resetEdgePending() {
-	e.mu.Lock()
-	e.edgePendingTo = ""
-	e.mu.Unlock()
 }
 
 func (e *Engine) UpdateCornerDeadzone(px int) {
@@ -1300,6 +1064,7 @@ func (e *Engine) ClipboardBridge() *clipboard.MyGoBridge {
 }
 
 func (e *Engine) Snapshot() Snapshot {
+	ips := e.localIPs()
 	e.mu.RLock()
 	peers := make([]PeerStatus, 0, len(e.peers))
 	for _, p := range e.peers {
@@ -1321,21 +1086,24 @@ func (e *Engine) Snapshot() Snapshot {
 		DeviceName:     e.cfg.DeviceName,
 		ListenPort:     e.cfg.ListenPort,
 		HostAddress:    e.cfg.HostAddress,
-		LocalIPs:       e.localIPs(),
+		LocalIPs:       ips,
 		Fingerprint:    e.identity.Fingerprint,
 		ActiveScreenID: e.activeScreenID,
 		CursorLocked:   e.cursorLocked,
 		InputError:     e.inputErr,
+		InputAccess:    e.inputAccess,
 		LastError:      e.lastErr,
 		Peers:          peers,
 		KnownPeers:     append([]config.KnownPeer(nil), e.cfg.KnownPeers...),
-		Discovered:     e.discovery.Peers(),
-		Screens:        e.topo.Screens(),
 		HistoryError:   e.historyErr,
-		Transfers:      e.clipMgr.Transfers(),
-		HubItems:       e.superHub.Items(),
 	}
 	e.mu.RUnlock()
+	// These have locks of their own. Waiting for them with e.mu held would
+	// stall the pointer.
+	snap.Discovered = e.discovery.Peers()
+	snap.Screens = e.topo.Screens()
+	snap.Transfers = e.clipMgr.Transfers()
+	snap.HubItems = e.superHub.Items()
 	return snap
 }
 
@@ -1366,13 +1134,23 @@ func cloneConfig(c *config.Config) *config.Config {
 	return &cp
 }
 
-// localIPs caches the interface scan: Snapshot runs on every UI redraw.
+// localIPs caches the interface scan: Snapshot runs on every UI redraw, and a
+// scan can take a while, so it runs in the background.
 func (e *Engine) localIPs() []string {
 	e.ipMu.Lock()
 	defer e.ipMu.Unlock()
-	if time.Since(e.ipsAt) > 5*time.Second {
-		e.ips = snet.LocalIPv4Addresses()
-		e.ipsAt = time.Now()
+	if !e.ipScan && time.Since(e.ipsAt) > 5*time.Second {
+		e.ipScan = true
+		go func() {
+			ips := snet.LocalIPv4Addresses()
+			e.ipMu.Lock()
+			changed := !slices.Equal(ips, e.ips)
+			e.ips, e.ipsAt, e.ipScan = ips, time.Now(), false
+			e.ipMu.Unlock()
+			if changed {
+				e.notify()
+			}
+		}()
 	}
 	return append([]string(nil), e.ips...)
 }

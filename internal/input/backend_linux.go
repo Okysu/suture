@@ -4,7 +4,9 @@ package input
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +27,13 @@ type linuxBackend struct {
 	blankCursor  xproto.Cursor
 	width        int
 	height       int
-	centerX      int16
-	centerY      int16
+	motion       motionTracker // guarded by motionMu
+	motionMu     sync.Mutex
+	wheelX       wheelSteps // guarded by mu
+	wheelY       wheelSteps
+	heldButtons  map[uint8]bool // injected and still down, guarded by mu
+	wayland      bool           // XWayland cannot grab or move the real pointer
+	events       *eventQueue
 	grabbed        atomic.Bool
 	kbdGrabbed     atomic.Bool
 	lastInjectedNs atomic.Int64
@@ -39,8 +46,9 @@ type linuxBackend struct {
 	keycodeToSym map[xproto.Keycode]xproto.Keysym
 	symToKeycode map[xproto.Keysym]xproto.Keycode
 	pressedKeys  map[protocol.VirtualKey]bool
-	onEvent      func(CapturedEvent)
 }
+
+var errWayland = errors.New("this is a Wayland session, where the mouse and keyboard of this computer cannot control other devices; log in with an X11 (Xorg) session for that")
 
 // NewBackend creates the pure-Go Linux X11 input backend.
 func NewBackend() (Backend, error) {
@@ -57,8 +65,9 @@ func NewBackend() (Backend, error) {
 		root:         screen.Root,
 		width:        int(screen.WidthInPixels),
 		height:       int(screen.HeightInPixels),
-		centerX:      int16(screen.WidthInPixels / 2),
-		centerY:      int16(screen.HeightInPixels / 2),
+		heldButtons:  make(map[uint8]bool),
+		wayland:      os.Getenv("XDG_SESSION_TYPE") == "wayland",
+		events:       newEventQueue(),
 		keycodeToSym: make(map[xproto.Keycode]xproto.Keysym),
 		symToKeycode: make(map[xproto.Keysym]xproto.Keycode),
 		pressedKeys:  make(map[protocol.VirtualKey]bool),
@@ -133,8 +142,12 @@ func (b *linuxBackend) loadKeymap(minKC, maxKC xproto.Keycode) {
 }
 
 func (b *linuxBackend) ScreenSize() (int, int) {
+	geo, err := xproto.GetGeometry(b.conn, xproto.Drawable(b.root)).Reply()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err == nil && geo != nil && geo.Width > 0 && geo.Height > 0 {
+		b.width, b.height = int(geo.Width), int(geo.Height)
+	}
 	return b.width, b.height
 }
 
@@ -147,9 +160,9 @@ func (b *linuxBackend) CursorPos() (int32, int32, error) {
 }
 
 func (b *linuxBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) error {
-	b.mu.Lock()
-	b.onEvent = onEvent
-	b.mu.Unlock()
+	// The engine handles events on a goroutine of its own: the X event loop
+	// must keep up with the pointer.
+	go b.events.run(ctx, onEvent)
 
 	// Goroutine 1: X11 event loop (handles grabbed keyboard/mouse events)
 	go func() {
@@ -175,7 +188,7 @@ func (b *linuxBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) e
 	go func() {
 		ticker := time.NewTicker(8 * time.Millisecond)
 		defer ticker.Stop()
-		var lastX, lastY int32 = -1, -1
+		var pos posFilter
 		var lastBtnDown bool
 		for {
 			select {
@@ -185,53 +198,55 @@ func (b *linuxBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) e
 				if b.grabbed.Load() {
 					continue
 				}
-				// Ignore cursor positions caused by recent remote injection (prevents P2P edge echo).
-				if time.Now().UnixNano()-b.lastInjectedNs.Load() < int64(100*time.Millisecond) {
-					continue
-				}
 				reply, err := xproto.QueryPointer(b.conn, b.root).Reply()
 				if err != nil {
 					continue
 				}
-				b.showIfMoved(reply.RootX, reply.RootY)
+				// What a peer did here is not local input (prevents P2P edge echo).
+				injected := time.Now().UnixNano()-b.lastInjectedNs.Load() < int64(100*time.Millisecond)
+				if !injected {
+					b.showIfMoved(reply.RootX, reply.RootY)
+				}
 				btnDown := reply.Mask&(xproto.KeyButMaskButton1|xproto.KeyButMaskButton2|xproto.KeyButMaskButton3) != 0
-				if btnDown && !lastBtnDown && onEvent != nil {
-					onEvent(CapturedEvent{Kind: EventLocalClick})
+				if btnDown && !lastBtnDown && !injected {
+					b.events.push(CapturedEvent{Kind: EventLocalClick})
 				}
 				lastBtnDown = btnDown
 
 				x, y := int32(reply.RootX), int32(reply.RootY)
-				if x != lastX || y != lastY {
-					lastX, lastY = x, y
-					if onEvent != nil {
-						onEvent(CapturedEvent{Kind: EventCursorPos, X: x, Y: y})
-					}
+				b.mu.Lock()
+				atEdge := x <= 0 || y <= 0 || x >= int32(b.width)-1 || y >= int32(b.height)-1
+				b.mu.Unlock()
+				if pos.sample(x, y, injected, atEdge) && !b.wayland {
+					b.events.push(CapturedEvent{Kind: EventCursorPos, X: x, Y: y, Held: btnDown})
 				}
 			}
 		}
 	}()
 
+	if b.wayland {
+		return errWayland
+	}
 	return nil
 }
 
 func (b *linuxBackend) handleXEvent(ev xgb.Event) {
-	onEvent := b.onEvent
-	if onEvent == nil {
-		return
-	}
+	onEvent := b.events.push
 	switch e := ev.(type) {
 	case xproto.MotionNotifyEvent:
 		if !b.grabbed.Load() {
 			return
 		}
-		dx := int32(e.RootX - b.centerX)
-		dy := int32(e.RootY - b.centerY)
-		if dx == 0 && dy == 0 {
-			return
+		b.motionMu.Lock()
+		dx, dy, warp := b.motion.move(int32(e.RootX), int32(e.RootY), time.Now())
+		cx, cy := b.motion.centerX, b.motion.centerY
+		b.motionMu.Unlock()
+		if warp { // away from the edges, so relative movement is unbounded
+			_ = xproto.WarpPointer(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, int16(cx), int16(cy))
 		}
-		// Recenter pointer so relative movement is unbounded.
-		_ = xproto.WarpPointer(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, b.centerX, b.centerY)
-		onEvent(CapturedEvent{Kind: EventMouseDelta, DX: dx, DY: dy})
+		if dx != 0 || dy != 0 {
+			onEvent(CapturedEvent{Kind: EventMouseDelta, DX: dx, DY: dy})
+		}
 
 	case xproto.ButtonPressEvent:
 		if !b.grabbed.Load() {
@@ -291,6 +306,18 @@ func (b *linuxBackend) SetGrabbed(grabbed bool) error {
 		return nil
 	}
 	if grabbed {
+		if b.wayland {
+			return errWayland
+		}
+		release := func() {
+			_ = xproto.UngrabPointer(b.conn, xproto.TimeCurrentTime)
+			if !b.kbdGrabbed.Load() {
+				_ = xproto.UngrabKeyboard(b.conn, xproto.TimeCurrentTime)
+				if b.grabWin != 0 {
+					_ = xproto.UnmapWindow(b.conn, b.grabWin)
+				}
+			}
+		}
 		if b.grabWin != 0 {
 			_ = xproto.MapWindowChecked(b.conn, b.grabWin).Check()
 		}
@@ -298,7 +325,6 @@ func (b *linuxBackend) SetGrabbed(grabbed bool) error {
 		if target == 0 {
 			target = b.root
 		}
-		_ = xproto.WarpPointer(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, b.centerX, b.centerY)
 		mask := uint16(xproto.EventMaskButtonPress | xproto.EventMaskButtonRelease | xproto.EventMaskPointerMotion)
 		cur := b.blankCursor
 		if cur == 0 {
@@ -318,6 +344,7 @@ func (b *linuxBackend) SetGrabbed(grabbed bool) error {
 				b.root, cur, xproto.TimeCurrentTime,
 			).Reply()
 			if err != nil || pReply.Status != xproto.GrabStatusSuccess {
+				release()
 				return fmt.Errorf("input/linux: GrabPointer failed (err=%v)", err)
 			}
 		}
@@ -344,9 +371,20 @@ func (b *linuxBackend) SetGrabbed(grabbed bool) error {
 			if kReply != nil {
 				status = kReply.Status
 			}
-			_ = xproto.UngrabPointer(b.conn, xproto.TimeCurrentTime)
+			release()
 			return fmt.Errorf("input/linux: GrabKeyboard failed (status=%d err=%v)", status, err)
 		}
+		pos, err := xproto.QueryPointer(b.conn, b.root).Reply()
+		if err != nil {
+			release()
+			return fmt.Errorf("input/linux: QueryPointer failed: %w", err)
+		}
+		// Only now that the pointer is ours: a refused grab leaves it alone.
+		b.motionMu.Lock()
+		b.motion.reset(int32(pos.RootX), int32(pos.RootY), int32(b.width), int32(b.height), time.Now())
+		cx, cy := b.motion.centerX, b.motion.centerY
+		b.motionMu.Unlock()
+		_ = xproto.WarpPointer(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, int16(cx), int16(cy))
 		if b.hasXFixes {
 			_ = xfixes.HideCursor(b.conn, b.root)
 		}
@@ -452,13 +490,17 @@ func (b *linuxBackend) showIfMoved(x, y int16) {
 }
 
 func (b *linuxBackend) WarpCursor(x, y int32) error {
+	b.lastInjectedNs.Store(time.Now().UnixNano())
 	return xproto.WarpPointerChecked(b.conn, xproto.WindowNone, b.root, 0, 0, 0, 0, int16(x), int16(y)).Check()
 }
 
 func (b *linuxBackend) InjectMouseMove(x, y int32) error {
 	b.lastInjectedNs.Store(time.Now().UnixNano())
 	if b.hasXTest {
-		return xtest.FakeInputChecked(b.conn, xproto.MotionNotify, 0, xproto.TimeCurrentTime, b.root, int16(x), int16(y), 0).Check()
+		// Unchecked, like all input here: waiting for the X server's answer
+		// would hold up everything else the peer sent.
+		_ = xtest.FakeInput(b.conn, xproto.MotionNotify, 0, xproto.TimeCurrentTime, b.root, int16(x), int16(y), 0)
+		return nil
 	}
 	return b.WarpCursor(x, y)
 }
@@ -466,7 +508,8 @@ func (b *linuxBackend) InjectMouseMove(x, y int32) error {
 func (b *linuxBackend) InjectMouseRel(dx, dy int32) error {
 	b.lastInjectedNs.Store(time.Now().UnixNano())
 	if b.hasXTest {
-		return xtest.FakeInputChecked(b.conn, xproto.MotionNotify, 1, xproto.TimeCurrentTime, xproto.WindowNone, int16(dx), int16(dy), 0).Check()
+		_ = xtest.FakeInput(b.conn, xproto.MotionNotify, 1, xproto.TimeCurrentTime, xproto.WindowNone, int16(dx), int16(dy), 0)
+		return nil
 	}
 	cx, cy, err := b.CursorPos()
 	if err != nil {
@@ -479,12 +522,21 @@ func (b *linuxBackend) InjectMouseButton(button uint8, down bool) error {
 	if !b.hasXTest {
 		return nil
 	}
+	b.lastInjectedNs.Store(time.Now().UnixNano())
+	b.mu.Lock()
+	if down {
+		b.heldButtons[button] = true
+	} else {
+		delete(b.heldButtons, button)
+	}
+	b.mu.Unlock()
 	evType := byte(xproto.ButtonRelease)
 	if down {
 		evType = xproto.ButtonPress
 	}
 	xb := sutureButtonToX11(button)
-	return xtest.FakeInputChecked(b.conn, evType, xb, xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
+	_ = xtest.FakeInput(b.conn, evType, xb, xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	return nil
 }
 
 func (b *linuxBackend) InjectMouseWheel(dx, dy int32) error {
@@ -495,23 +547,27 @@ func (b *linuxBackend) InjectMouseWheel(dx, dy int32) error {
 		_ = xtest.FakeInput(b.conn, xproto.ButtonPress, btn, xproto.TimeCurrentTime, b.root, 0, 0, 0)
 		_ = xtest.FakeInput(b.conn, xproto.ButtonRelease, btn, xproto.TimeCurrentTime, b.root, 0, 0, 0)
 	}
-	if dy > 0 {
-		for i := 0; i < max(1, int(dy/120)); i++ {
-			click(4)
-		}
-	} else if dy < 0 {
-		for i := 0; i < max(1, int(-dy/120)); i++ {
-			click(5)
-		}
+	var stepsX, stepsY int32
+	b.mu.Lock()
+	if dx != 0 {
+		stepsX = b.wheelX.add(dx)
 	}
-	if dx < 0 {
-		for i := 0; i < max(1, int(-dx/120)); i++ {
-			click(6)
-		}
-	} else if dx > 0 {
-		for i := 0; i < max(1, int(dx/120)); i++ {
-			click(7)
-		}
+	if dy != 0 {
+		stepsY = b.wheelY.add(dy)
+	}
+	b.mu.Unlock()
+	up, right := byte(4), byte(7)
+	if stepsY < 0 {
+		up = 5 // down
+	}
+	if stepsX < 0 {
+		right = 6 // left
+	}
+	for range abs32(stepsY) {
+		click(up)
+	}
+	for range abs32(stepsX) {
+		click(right)
 	}
 	return nil
 }
@@ -536,7 +592,8 @@ func (b *linuxBackend) InjectKey(ev protocol.KeyEvent) error {
 	if ev.Down {
 		evType = xproto.KeyPress
 	}
-	return xtest.FakeInputChecked(b.conn, evType, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0).Check()
+	_ = xtest.FakeInput(b.conn, evType, byte(kc), xproto.TimeCurrentTime, b.root, 0, 0, 0)
+	return nil
 }
 
 func (b *linuxBackend) ReleaseAllKeys() {
@@ -546,7 +603,15 @@ func (b *linuxBackend) ReleaseAllKeys() {
 		keys = append(keys, k)
 	}
 	b.pressedKeys = make(map[protocol.VirtualKey]bool)
+	buttons := make([]uint8, 0, len(b.heldButtons))
+	for btn := range b.heldButtons {
+		buttons = append(buttons, btn)
+	}
+	b.wheelX, b.wheelY = wheelSteps{}, wheelSteps{}
 	b.mu.Unlock()
+	for _, btn := range buttons {
+		_ = b.InjectMouseButton(btn, false)
+	}
 	for _, k := range keys {
 		_ = b.InjectKey(protocol.KeyEvent{Key: k, Down: false})
 	}

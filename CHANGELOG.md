@@ -4,6 +4,23 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- macOS: when a permission is missing, Suture says which one, opens the right page of System Settings, and starts to work as soon as it is granted.
+
+### Fixed
+- **macOS: the pointer was locked in the middle of the screen** when Suture could not read the input, for example because the permission was granted to an earlier version. Suture now leaves the pointer alone then, and gives it back if macOS stops sending input.
+- Two devices whose pointers crossed at the same moment took control of each other, which left both mice dead.
+- **Linux: the pointer drifted and jumped** while it controlled another device, because the same movement was counted more than once.
+- The arrangement of screens could differ between two devices after they connected, so that an edge led to the wrong place or nowhere.
+- The pointer stuttered and then replayed old movements after a short stall, and stood still while a copied item was being taken over.
+- The pointer flickered between two screens at their shared edge.
+- Dragging against an edge switched screens and left the mouse button held down.
+- After the connection broke, the pointer came back in a different place, and a button could stay pressed.
+- Changes of resolution and of connected displays are noticed while Suture runs. macOS: all displays can be reached, not just the main one.
+- Linux: scrolling with a touchpad or a precise wheel was far too fast.
+- Linux: on Wayland, where it cannot work, Suture says so instead of trying to capture the mouse.
+- Windows: tablets and the mouse of a virtual machine can control other devices.
+
 ## [v0.3.1] - 2026-12-23
 
 ### Added

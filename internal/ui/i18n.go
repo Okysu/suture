@@ -90,15 +90,19 @@ type Messages struct {
 	ToastDragLater  string
 
 	// banners
-	InputError     string
-	UpdateNew      string
-	UpdateTitle    string
-	UpdateSubtitle string
-	UpdateDownload string
-	UpdateLater    string
-	ToastChecking  string
-	ToastUpToDate  string
-	ToastUpdateErr string
+	InputError string
+	// Shown on macOS until the user allows Suture to read the input.
+	InputAccessibility string
+	InputMonitoring    string
+	OpenSettings       string
+	UpdateNew          string
+	UpdateTitle        string
+	UpdateSubtitle     string
+	UpdateDownload     string
+	UpdateLater        string
+	ToastChecking      string
+	ToastUpToDate      string
+	ToastUpdateErr     string
 
 	// device panel and page
 	Collapse         string
@@ -332,15 +336,19 @@ var msgZH = Messages{
 	ToastDragLater:  `文件较大，传完后再拖一次`,
 
 	// banners
-	InputError:     `键鼠共享不可用：%s`,
-	UpdateNew:      `新版本 %s`,
-	UpdateTitle:    `新版本 %s`,
-	UpdateSubtitle: `当前版本 %s`,
-	UpdateDownload: `前往下载`,
-	UpdateLater:    `稍后`,
-	ToastChecking:  `正在检查更新`,
-	ToastUpToDate:  `已是最新版本（%s）`,
-	ToastUpdateErr: `检查更新失败：%s`,
+	InputError: `键鼠共享不可用：%s`,
+
+	InputAccessibility: `Suture 还没有“辅助功能”权限，这台 Mac 暂时不能用键鼠控制其他设备，也不能被控制。请在系统设置里打开 Suture 的开关。如果已经打开却仍显示这条提示，说明授权属于旧版本：用减号把 Suture 从列表里移除，再重新添加。`,
+	InputMonitoring:    `Suture 还没有“输入监控”权限，这台 Mac 的键鼠暂时不能控制其他设备。请在系统设置里打开 Suture 的开关，然后重启 Suture。如果已经打开却仍显示这条提示，说明授权属于旧版本：用减号把 Suture 从列表里移除，再重新添加。`,
+	OpenSettings:       `打开系统设置`,
+	UpdateNew:          `新版本 %s`,
+	UpdateTitle:        `新版本 %s`,
+	UpdateSubtitle:     `当前版本 %s`,
+	UpdateDownload:     `前往下载`,
+	UpdateLater:        `稍后`,
+	ToastChecking:      `正在检查更新`,
+	ToastUpToDate:      `已是最新版本（%s）`,
+	ToastUpdateErr:     `检查更新失败：%s`,
 
 	// device panel and page
 	Collapse:         `收起`,
@@ -574,15 +582,19 @@ var msgEN = Messages{
 	ToastDragLater:  `Big files: drag them again once received`,
 
 	// banners
-	InputError:     `Mouse and keyboard sharing is unavailable: %s`,
-	UpdateNew:      `%s available`,
-	UpdateTitle:    `Version %s is available`,
-	UpdateSubtitle: `You have %s`,
-	UpdateDownload: `Download`,
-	UpdateLater:    `Later`,
-	ToastChecking:  `Checking for updates`,
-	ToastUpToDate:  `You have the latest version (%s)`,
-	ToastUpdateErr: `Could not check for updates: %s`,
+	InputError: `Mouse and keyboard sharing is unavailable: %s`,
+
+	InputAccessibility: `Suture does not have the Accessibility permission, so this Mac cannot control other devices or be controlled. Turn Suture on in System Settings. If it is on already, the permission belongs to an older version: remove Suture from the list with the minus button and add it again.`,
+	InputMonitoring:    `Suture does not have the Input Monitoring permission, so the mouse and keyboard of this Mac cannot control other devices. Turn Suture on in System Settings, then restart Suture. If it is on already, the permission belongs to an older version: remove Suture from the list with the minus button and add it again.`,
+	OpenSettings:       `Open System Settings`,
+	UpdateNew:          `%s available`,
+	UpdateTitle:        `Version %s is available`,
+	UpdateSubtitle:     `You have %s`,
+	UpdateDownload:     `Download`,
+	UpdateLater:        `Later`,
+	ToastChecking:      `Checking for updates`,
+	ToastUpToDate:      `You have the latest version (%s)`,
+	ToastUpdateErr:     `Could not check for updates: %s`,
 
 	// device panel and page
 	Collapse:         `Collapse`,

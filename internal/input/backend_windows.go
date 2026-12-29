@@ -40,13 +40,18 @@ var (
 	procMapVirtualKeyW              = user32.NewProc("MapVirtualKeyW")
 	procRegisterRawInputDevices     = user32.NewProc("RegisterRawInputDevices")
 	procGetRawInputData             = user32.NewProc("GetRawInputData")
+	procGetAsyncKeyState            = user32.NewProc("GetAsyncKeyState")
 	procSetProcessDpiAwarenessCtx   = user32.NewProc("SetProcessDpiAwarenessContext")
 	kernel32                        = windows.NewLazySystemDLL("kernel32.dll")
 	procGetCurrentThreadID          = kernel32.NewProc("GetCurrentThreadId")
+	procGetCurrentThread            = kernel32.NewProc("GetCurrentThread")
+	procSetThreadPriority           = kernel32.NewProc("SetThreadPriority")
 	procGetModuleHandleW            = kernel32.NewProc("GetModuleHandleW")
 )
 
 const (
+	smCXScreen        = 0
+	smCYScreen        = 1
 	smXVirtualScreen  = 76
 	smYVirtualScreen  = 77
 	smCXVirtualScreen = 78
@@ -77,6 +82,10 @@ const (
 	ridevInputSink       = 0x00000100
 	rimTypeMouse         = 0
 	rawMouseMoveAbsolute = 0x0001
+	rawMouseVirtualDesk  = 0x0002
+
+	threadPriorityHighest = 2
+
 	hwndMessage          = ^uintptr(2) // (HWND)-3
 	wmKeyUp       = 0x0101
 	wmSysKeyDown  = 0x0104
@@ -222,24 +231,33 @@ type rawInputMouse struct {
 
 var activeWinBackend atomic.Pointer[windowsBackend]
 
+// winScreen is the virtual desktop: all displays together.
+type winScreen struct {
+	originX, originY int32
+	width, height    int32
+}
+
+func (s winScreen) center() (x, y int32) {
+	return s.originX + s.width/2, s.originY + s.height/2
+}
+
 type windowsBackend struct {
 	mu           sync.Mutex
-	originX      int32
-	originY      int32
-	width        int
-	height       int
-	centerX      int32
-	centerY      int32
-	anchorX      atomic.Int32
-	anchorY      atomic.Int32
-	anchorReady  atomic.Bool
+	screen       atomic.Pointer[winScreen]
 	grabbed      atomic.Bool
 	kbdGrabbed   atomic.Bool
 	hookThreadID uint32
 	hideHwnd     uintptr
 	pressedKeys  map[protocol.VirtualKey]bool
-	eventCh      chan CapturedEvent
-	onEvent      func(CapturedEvent)
+	heldButtons  map[uint8]bool // injected and still down
+	events       *eventQueue
+	onStatus     func(error)
+
+	// Used on the hook thread only. What was pressed before the grab has to be
+	// released here too, or it stays pressed for Windows.
+	passedButtons [6]bool
+	passedKeys    [256]bool
+	rawInput      bool // WM_INPUT reports motion while grabbed
 }
 
 // NewBackend creates the pure-Go Windows Win32 input backend.
@@ -251,30 +269,51 @@ func NewBackend() (Backend, error) {
 		_, _, _ = procSetProcessDpiAwarenessCtx.Call(dpiAwarenessContextPerMonitorAwareV2)
 	}
 
-	ox, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
-	oy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
-	w, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
-	h, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
-	if w == 0 {
-		w = 1920
-	}
-	if h == 0 {
-		h = 1080
-	}
-	return &windowsBackend{
-		originX:     int32(ox),
-		originY:     int32(oy),
-		width:       int(w),
-		height:      int(h),
-		centerX:     int32(ox) + int32(w)/2,
-		centerY:     int32(oy) + int32(h)/2,
+	b := &windowsBackend{
 		pressedKeys: make(map[protocol.VirtualKey]bool),
-		eventCh:     make(chan CapturedEvent, 256),
-	}, nil
+		heldButtons: make(map[uint8]bool),
+		events:      newEventQueue(),
+	}
+	b.ScreenSize()
+	return b, nil
+}
+
+func systemMetric(index uintptr) int32 {
+	v, _, _ := procGetSystemMetrics.Call(index)
+	return int32(v)
 }
 
 func (b *windowsBackend) ScreenSize() (int, int) {
-	return b.width, b.height
+	s := winScreen{
+		originX: systemMetric(smXVirtualScreen),
+		originY: systemMetric(smYVirtualScreen),
+		width:   systemMetric(smCXVirtualScreen),
+		height:  systemMetric(smCYVirtualScreen),
+	}
+	if s.width <= 0 || s.height <= 0 {
+		if old := b.screen.Load(); old != nil {
+			return int(old.width), int(old.height)
+		}
+		s.width, s.height = 1920, 1080
+	}
+	b.screen.Store(&s)
+	return int(s.width), int(s.height)
+}
+
+// SetStatusFunc sets what is told whether local input can be captured.
+func (b *windowsBackend) SetStatusFunc(fn func(error)) {
+	b.mu.Lock()
+	b.onStatus = fn
+	b.mu.Unlock()
+}
+
+func (b *windowsBackend) report(err error) {
+	b.mu.Lock()
+	fn := b.onStatus
+	b.mu.Unlock()
+	if fn != nil {
+		go fn(err)
+	}
 }
 
 func (b *windowsBackend) CursorPos() (int32, int32, error) {
@@ -283,39 +322,23 @@ func (b *windowsBackend) CursorPos() (int32, int32, error) {
 	if r == 0 {
 		return 0, 0, err
 	}
-	return pt.X - b.originX, pt.Y - b.originY, nil
+	s := b.screen.Load()
+	return pt.X - s.originX, pt.Y - s.originY, nil
 }
 
 func (b *windowsBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) error {
-	b.mu.Lock()
-	b.onEvent = onEvent
-	b.mu.Unlock()
 	activeWinBackend.Store(b)
 
 	// Dispatch hook events asynchronously so WH_MOUSE_LL / WH_KEYBOARD_LL callbacks
 	// return immediately and never block or call SetCursorPos re-entrantly.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev := <-b.eventCh:
-				if onEvent != nil {
-					onEvent(ev)
-				}
-			}
-		}
-	}()
+	go b.events.run(ctx, onEvent)
 
 	go b.runHookThread(ctx)
 	return nil
 }
 
 func (b *windowsBackend) emit(ev CapturedEvent) {
-	select {
-	case b.eventCh <- ev:
-	default:
-	}
+	b.events.push(ev)
 }
 
 func cursorHideWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
@@ -333,6 +356,11 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 
 	tid, _, _ := procGetCurrentThreadID.Call()
 	hInst, _, _ := procGetModuleHandleW.Call(0)
+	// Windows waits for the hooks below on every mouse event, and skips or
+	// removes hooks that answer late, for instance while the CPU is busy.
+	if th, _, _ := procGetCurrentThread.Call(); th != 0 {
+		procSetThreadPriority.Call(th, threadPriorityHighest)
+	}
 	b.mu.Lock()
 	b.hookThreadID = uint32(tid)
 	b.mu.Unlock()
@@ -342,6 +370,7 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 		0, uintptr(unsafe.Pointer(className)), 0, 0,
 		0, 0, 0, 0, hwndMessage, 0, 0, 0,
 	)
+	rawInput := false
 	if hwnd != 0 {
 		rid := rawInputDevice{
 			UsagePage: 0x01,
@@ -349,8 +378,12 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 			Flags:     ridevInputSink,
 			Target:    hwnd,
 		}
-		procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+		ok, _, _ := procRegisterRawInputDevices.Call(uintptr(unsafe.Pointer(&rid)), 1, unsafe.Sizeof(rid))
+		rawInput = ok != 0
 	}
+	b.rawInput = rawInput
+	absolute := absMotion{}
+	centerX, centerY := b.screen.Load().center()
 
 	// Register & create a 4x4 alpha=1 topmost cursor-hiding window on this thread.
 	hideClass, _ := syscall.UTF16PtrFromString("SutureCursorHide")
@@ -366,7 +399,7 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 		uintptr(unsafe.Pointer(hideClass)),
 		0,
 		wsPopup,
-		uintptr(b.centerX-2), uintptr(b.centerY-2), 4, 4,
+		uintptr(centerX-2), uintptr(centerY-2), 4, 4,
 		0, 0, hInst, 0,
 	)
 	if hideHwnd != 0 {
@@ -379,8 +412,16 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 	mouseCB := syscall.NewCallback(winMouseHookProc)
 	kbdCB := syscall.NewCallback(winKeyboardHookProc)
 
-	hMouse, _, _ := procSetWindowsHookExW.Call(whMouseLL, mouseCB, 0, 0)
-	hKbd, _, _ := procSetWindowsHookExW.Call(whKeyboardLL, kbdCB, 0, 0)
+	hMouse, _, mouseErr := procSetWindowsHookExW.Call(whMouseLL, mouseCB, 0, 0)
+	hKbd, _, kbdErr := procSetWindowsHookExW.Call(whKeyboardLL, kbdCB, 0, 0)
+	switch {
+	case hMouse == 0:
+		b.report(fmt.Errorf("Windows refused the mouse hook: %w", mouseErr))
+	case hKbd == 0:
+		b.report(fmt.Errorf("Windows refused the keyboard hook: %w", kbdErr))
+	default:
+		b.report(nil)
+	}
 
 	go func() {
 		<-ctx.Done()
@@ -395,16 +436,19 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 		}
 		switch msg.Message {
 		case wmUserHide:
-			if hideHwnd != 0 {
+			clear(absolute)
+			// The pointer may be back already: then it must not be moved.
+			if hideHwnd != 0 && b.grabbed.Load() {
+				centerX, centerY := b.screen.Load().center()
 				procSetWindowPos.Call(
 					hideHwnd, hwndTopmost,
-					uintptr(b.centerX-2), uintptr(b.centerY-2), 4, 4,
+					uintptr(centerX-2), uintptr(centerY-2), 4, 4,
 					swpNoActivate|swpShowWindow,
 				)
-				procSetCursorPos.Call(uintptr(b.centerX), uintptr(b.centerY))
+				procSetCursorPos.Call(uintptr(centerX), uintptr(centerY))
 			}
 		case wmUserShow:
-			if hideHwnd != 0 {
+			if hideHwnd != 0 && !b.grabbed.Load() {
 				procShowWindow.Call(hideHwnd, swHide)
 			}
 		case wmInput:
@@ -419,12 +463,19 @@ func (b *windowsBackend) runHookThread(ctx context.Context) {
 					unsafe.Sizeof(raw.Header),
 				)
 				if int32(n) > 0 && raw.Header.Type == rimTypeMouse {
-					if raw.Mouse.Flags&rawMouseMoveAbsolute == 0 {
-						dx := raw.Mouse.LastX
-						dy := raw.Mouse.LastY
-						if dx != 0 || dy != 0 {
-							b.emit(CapturedEvent{Kind: EventMouseDelta, DX: dx, DY: dy})
+					dx, dy := raw.Mouse.LastX, raw.Mouse.LastY
+					if raw.Mouse.Flags&rawMouseMoveAbsolute != 0 {
+						// 0 to 65535 across the primary display or all of them.
+						w, h := systemMetric(smCXScreen), systemMetric(smCYScreen)
+						if raw.Mouse.Flags&rawMouseVirtualDesk != 0 {
+							s := b.screen.Load()
+							w, h = s.width, s.height
 						}
+						dx, dy = absolute.move(raw.Header.Device,
+							int32(int64(dx)*int64(w)/65535), int32(int64(dy)*int64(h)/65535))
+					}
+					if dx != 0 || dy != 0 {
+						b.emit(CapturedEvent{Kind: EventMouseDelta, DX: dx, DY: dy})
 					}
 				}
 			}
@@ -451,78 +502,106 @@ func winMouseHookProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	b := activeWinBackend.Load()
 	if nCode >= 0 && b != nil {
 		info := (*msLLHookStruct)(unsafe.Pointer(lParam))
-		if info.Flags&llmhfInjected == 0 {
-			if !b.grabbed.Load() {
-				switch wParam {
-				case wmMouseMove:
-					b.emit(CapturedEvent{
-						Kind: EventCursorPos,
-						X:    info.Pt.X - b.originX,
-						Y:    info.Pt.Y - b.originY,
-					})
-				case wmLButtonDown, wmRButtonDown, wmMButtonDown:
-					b.emit(CapturedEvent{Kind: EventLocalClick})
-				}
-			} else {
-				// Grabbed: suppress local OS mouse movement (WM_INPUT delivers exact
-				// zero-drift hardware deltas) and forward buttons & scroll wheel.
-				switch wParam {
-				case wmMouseMove:
-					return 1
-				case wmLButtonDown:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 1, Down: true})
-					return 1
-				case wmLButtonUp:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 1, Down: false})
-					return 1
-				case wmMButtonDown:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 2, Down: true})
-					return 1
-				case wmMButtonUp:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 2, Down: false})
-					return 1
-				case wmRButtonDown:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 3, Down: true})
-					return 1
-				case wmRButtonUp:
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: 3, Down: false})
-					return 1
-				case wmXButtonDown:
-					btn := uint8(4)
-					if (info.MouseData >> 16) == 2 {
-						btn = 5
-					}
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: btn, Down: true})
-					return 1
-				case wmXButtonUp:
-					btn := uint8(4)
-					if (info.MouseData >> 16) == 2 {
-						btn = 5
-					}
-					b.emit(CapturedEvent{Kind: EventMouseButton, Button: btn, Down: false})
-					return 1
-				case wmMouseWheel:
-					delta := int32(int16(info.MouseData >> 16))
-					b.emit(CapturedEvent{Kind: EventMouseWheel, DY: delta})
-					return 1
-				case wmMouseHWheel:
-					delta := int32(int16(info.MouseData >> 16))
-					b.emit(CapturedEvent{Kind: EventMouseWheel, DX: delta})
-					return 1
-				}
-			}
+		if info.Flags&llmhfInjected == 0 && b.handleMouse(wParam, info) {
+			return 1
 		}
 	}
 	ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
 	return ret
 }
 
+// handleMouse takes a mouse message of the local hardware and reports whether
+// to keep it from Windows.
+func (b *windowsBackend) handleMouse(msg uintptr, info *msLLHookStruct) (swallow bool) {
+	grabbed := b.grabbed.Load()
+	if btn, down := winHookButton(msg, info); btn != 0 {
+		if !grabbed {
+			b.passedButtons[btn] = down
+			if down && btn <= 3 {
+				b.emit(CapturedEvent{Kind: EventLocalClick})
+			}
+			return false
+		}
+		if !down && b.passedButtons[btn] {
+			b.passedButtons[btn] = false
+			return false
+		}
+		b.emit(CapturedEvent{Kind: EventMouseButton, Button: btn, Down: down})
+		return true
+	}
+	if msg == wmMouseMove && !grabbed {
+		s := b.screen.Load()
+		b.emit(CapturedEvent{
+			Kind: EventCursorPos,
+			X:    info.Pt.X - s.originX,
+			Y:    info.Pt.Y - s.originY,
+			Held: winButtonHeld(),
+		})
+		return false
+	}
+	if !grabbed {
+		return false
+	}
+	// Grabbed: suppress local OS mouse movement (WM_INPUT delivers exact
+	// zero-drift hardware deltas) and forward the scroll wheel.
+	switch msg {
+	case wmMouseMove:
+		if !b.rawInput { // the pointer stays put, so this is where it wanted to go
+			var pt point
+			if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); r != 0 && info.Pt != pt {
+				b.emit(CapturedEvent{Kind: EventMouseDelta, DX: info.Pt.X - pt.X, DY: info.Pt.Y - pt.Y})
+			}
+		}
+	case wmMouseWheel:
+		b.emit(CapturedEvent{Kind: EventMouseWheel, DY: int32(int16(info.MouseData >> 16))})
+	case wmMouseHWheel:
+		b.emit(CapturedEvent{Kind: EventMouseWheel, DX: int32(int16(info.MouseData >> 16))})
+	default:
+		return false
+	}
+	return true
+}
+
+// winButtonHeld reports whether any mouse button is down.
+func winButtonHeld() bool {
+	for _, vk := range [...]uintptr{0x01, 0x02, 0x04, 0x05, 0x06} {
+		if r, _, _ := procGetAsyncKeyState.Call(vk); r&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// winHookButton tells which button a mouse message is about; 0 for none.
+func winHookButton(msg uintptr, info *msLLHookStruct) (button uint8, down bool) {
+	switch msg {
+	case wmLButtonDown, wmLButtonUp:
+		return 1, msg == wmLButtonDown
+	case wmMButtonDown, wmMButtonUp:
+		return 2, msg == wmMButtonDown
+	case wmRButtonDown, wmRButtonUp:
+		return 3, msg == wmRButtonDown
+	case wmXButtonDown, wmXButtonUp:
+		if info.MouseData>>16 == 2 {
+			return 5, msg == wmXButtonDown
+		}
+		return 4, msg == wmXButtonDown
+	}
+	return 0, false
+}
+
 func winKeyboardHookProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 	b := activeWinBackend.Load()
-	if nCode >= 0 && b != nil && (b.grabbed.Load() || b.kbdGrabbed.Load()) {
+	if nCode >= 0 && b != nil {
 		info := (*kbdLLHookStruct)(unsafe.Pointer(lParam))
 		if info.Flags&llkhfInjected == 0 {
 			down := wParam == wmKeyDown || wParam == wmSysKeyDown
+			key := info.VkCode & 0xFF
+			if !b.grabbed.Load() && !b.kbdGrabbed.Load() {
+				b.passedKeys[key] = down
+				ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
+				return ret
+			}
 			vk := protocol.FromWindowsVK(uint16(info.VkCode))
 			b.emit(CapturedEvent{
 				Kind:     EventKey,
@@ -530,7 +609,10 @@ func winKeyboardHookProc(nCode int, wParam uintptr, lParam uintptr) uintptr {
 				ScanCode: info.ScanCode,
 				Down:     down,
 			})
-			return 1
+			if down || !b.passedKeys[key] {
+				return 1
+			}
+			b.passedKeys[key] = false
 		}
 	}
 	ret, _, _ := procCallNextHookEx.Call(0, uintptr(nCode), wParam, lParam)
@@ -567,7 +649,8 @@ func (b *windowsBackend) SetKeyboardGrabbed(grabbed bool) error {
 }
 
 func (b *windowsBackend) WarpCursor(x, y int32) error {
-	procSetCursorPos.Call(uintptr(b.originX+x), uintptr(b.originY+y))
+	s := b.screen.Load()
+	procSetCursorPos.Call(uintptr(s.originX+x), uintptr(s.originY+y))
 	return nil
 }
 
@@ -575,10 +658,11 @@ func (b *windowsBackend) InjectMouseMove(x, y int32) error {
 	// Use both SetCursorPos (exact physical pixel placement) and a zero-delta
 	// SendInput(MOUSEEVENTF_MOVE) to wake/show the hardware cursor on Windows
 	// even if no physical mouse is attached or cursor was auto-hidden.
-	procSetCursorPos.Call(uintptr(b.originX+x), uintptr(b.originY+y))
+	s := b.screen.Load()
+	procSetCursorPos.Call(uintptr(s.originX+x), uintptr(s.originY+y))
 
-	absX := int32((int64(x) * 65535) / int64(max(1, b.width-1)))
-	absY := int32((int64(y) * 65535) / int64(max(1, b.height-1)))
+	absX := int32((int64(x) * 65535) / int64(max(1, s.width-1)))
+	absY := int32((int64(y) * 65535) / int64(max(1, s.height-1)))
 	in := winMouseInput{
 		Type: inputMouse,
 		Mi: mouseInput{
@@ -605,6 +689,13 @@ func (b *windowsBackend) InjectMouseRel(dx, dy int32) error {
 }
 
 func (b *windowsBackend) InjectMouseButton(button uint8, down bool) error {
+	b.mu.Lock()
+	if down {
+		b.heldButtons[button] = true
+	} else {
+		delete(b.heldButtons, button)
+	}
+	b.mu.Unlock()
 	var flags, data uint32
 	switch button {
 	case 1:
@@ -720,7 +811,14 @@ func (b *windowsBackend) ReleaseAllKeys() {
 		keys = append(keys, k)
 	}
 	b.pressedKeys = make(map[protocol.VirtualKey]bool)
+	buttons := make([]uint8, 0, len(b.heldButtons))
+	for btn := range b.heldButtons {
+		buttons = append(buttons, btn)
+	}
 	b.mu.Unlock()
+	for _, btn := range buttons {
+		_ = b.InjectMouseButton(btn, false)
+	}
 	for _, k := range keys {
 		_ = b.InjectKey(protocol.KeyEvent{Key: k, Down: false})
 	}

@@ -28,13 +28,15 @@ type CapturedEvent struct {
 	Key       protocol.VirtualKey
 	ScanCode  uint32
 	Modifiers uint32
+	Held      bool // With EventCursorPos: a mouse button is down, so this is a drag
 }
 
 // Backend abstracts OS-specific screen geometry, cursor monitoring, input
 // capture (grabbing local mouse/keyboard when controlling a remote screen),
 // and input injection (synthesizing mouse/keyboard events received from Host).
 type Backend interface {
-	// ScreenSize returns the current virtual desktop width and height in pixels.
+	// ScreenSize reads the current virtual desktop width and height in pixels.
+	// Displays come and go, so callers ask again from time to time.
 	ScreenSize() (width, height int)
 
 	// CursorPos returns the current local cursor position in pixels.
@@ -68,8 +70,8 @@ type Backend interface {
 	// InjectKey presses or releases a cross-platform VirtualKey.
 	InjectKey(ev protocol.KeyEvent) error
 
-	// ReleaseAllKeys releases any currently held injected keys (prevents stuck
-	// modifiers when switching screens or disconnecting).
+	// ReleaseAllKeys releases any currently held injected keys and mouse buttons
+	// (prevents stuck ones when switching screens or disconnecting).
 	ReleaseAllKeys()
 
 	// Close releases all OS resources.
@@ -80,4 +82,25 @@ type Backend interface {
 // is on this screen. Using the local mouse must bring the pointer back.
 type IdleHider interface {
 	SetIdleHidden(hidden bool) error
+}
+
+// StatusNotifier is implemented by backends whose ability to capture input can
+// change while they run. The function gets nil when capturing works.
+type StatusNotifier interface {
+	SetStatusFunc(fn func(err error))
+}
+
+// PermissionError means the OS does not let Suture capture or inject input
+// until the user allows it.
+type PermissionError struct {
+	Permission string // PermAccessibility or PermInputMonitoring
+}
+
+const (
+	PermAccessibility   = "accessibility"
+	PermInputMonitoring = "input-monitoring"
+)
+
+func (e *PermissionError) Error() string {
+	return "macOS has not granted Suture the " + e.Permission + " permission"
 }

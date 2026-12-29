@@ -4,8 +4,8 @@ package input
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -33,12 +33,18 @@ import (
 //     button is held, and click counts so double-clicks work.
 //
 // The tap needs the Accessibility (and on recent macOS, Input Monitoring)
-// permission. Without it the backend falls back to cursor polling, which can
-// detect edges but cannot capture the keyboard.
+// permission. Without a tap the pointer must never be grabbed: nothing could
+// report its motion, and whatever stands in for that, such as warping it back
+// to the centre, locks the user out of their own Mac. So the backend captures
+// nothing until the permission is there, and keeps looking for it.
 
 type cgPoint struct {
 	X float64
 	Y float64
+}
+
+type cgRect struct {
+	X, Y, W, H float64
 }
 
 const (
@@ -122,17 +128,22 @@ var (
 type darwinBackend struct {
 	mu          sync.Mutex
 	mainDisplay uint32
-	width       int
-	height      int
-	centerX     float64
-	centerY     float64
+	desk        atomic.Pointer[desktop]
+	onStatus    func(error) // guarded by mu
+	askedAccess atomic.Bool // the system's permission dialog was shown
+	captureEnd  chan struct{} // closed when the last captureLoop ended, guarded by mu
+
+	// Used by the tap callback only. What was pressed before the grab has to be
+	// released here too, or it stays pressed for macOS.
+	passedButtons [6]bool
+	passedKeys    [128]bool
 
 	grabbed    atomic.Bool
 	kbdGrabbed atomic.Bool
-	tap        atomic.Uintptr // CFMachPortRef of the active event tap (0 = polling fallback)
+	tap        atomic.Uintptr // CFMachPortRef of the active event tap (0 = nothing is captured)
 	cursorHide bool           // guarded by mu: CGDisplayHideCursor is reference counted
 
-	events chan CapturedEvent
+	events *eventQueue
 
 	// Injection state (guarded by mu).
 	source         uintptr // CGEventSourceRef
@@ -153,8 +164,8 @@ type darwinBackend struct {
 	defaultMode uintptr // kCFRunLoopDefaultMode
 
 	cgMainDisplayID                 func() uint32
-	cgDisplayPixelsWide             func(uint32) uintptr
-	cgDisplayPixelsHigh             func(uint32) uintptr
+	cgGetActiveDisplayList          func(uint32, *uint32, *uint32) int32
+	cgDisplayBounds                 func(uint32) cgRect
 	cgEventCreate                   func(uintptr) uintptr
 	cgEventGetLocation              func(uintptr) cgPoint
 	cgWarpMouseCursorPosition       func(cgPoint) int32
@@ -171,6 +182,11 @@ type darwinBackend struct {
 	cgEventSetFlags                 func(uintptr, uint64)
 	cgEventTapCreate                func(uint32, uint32, uint32, uint64, uintptr, uintptr) uintptr
 	cgEventTapEnable                func(uintptr, bool)
+	cgEventTapIsEnabled             func(uintptr) bool
+	cgPreflightListenEventAccess    func() bool // optional
+	cgRequestListenEventAccess      func() bool // optional
+	axIsProcessTrusted              func() bool // optional
+	axPromptTrusted                 func()      // optional
 	cgEventSourceCreate             func(int32) uintptr
 	cgEventSourceSetSuppressionIntv func(uintptr, float64)
 	cgSetLocalEventsSuppressionIntv func(float64) int32 // deprecated, optional
@@ -199,12 +215,12 @@ func NewBackend() (Backend, error) {
 
 	b := &darwinBackend{
 		pressedKeys: make(map[protocol.VirtualKey]bool),
-		events:      make(chan CapturedEvent, 4096),
+		events:      newEventQueue(),
 	}
 
 	purego.RegisterLibFunc(&b.cgMainDisplayID, cgLib, "CGMainDisplayID")
-	purego.RegisterLibFunc(&b.cgDisplayPixelsWide, cgLib, "CGDisplayPixelsWide")
-	purego.RegisterLibFunc(&b.cgDisplayPixelsHigh, cgLib, "CGDisplayPixelsHigh")
+	purego.RegisterLibFunc(&b.cgGetActiveDisplayList, cgLib, "CGGetActiveDisplayList")
+	purego.RegisterLibFunc(&b.cgDisplayBounds, cgLib, "CGDisplayBounds")
 	purego.RegisterLibFunc(&b.cgEventCreate, cgLib, "CGEventCreate")
 	purego.RegisterLibFunc(&b.cgEventGetLocation, cgLib, "CGEventGetLocation")
 	purego.RegisterLibFunc(&b.cgWarpMouseCursorPosition, cgLib, "CGWarpMouseCursorPosition")
@@ -224,6 +240,13 @@ func NewBackend() (Backend, error) {
 	purego.RegisterLibFunc(&b.cgEventSetFlags, cgLib, "CGEventSetFlags")
 	purego.RegisterLibFunc(&b.cgEventTapCreate, cgLib, "CGEventTapCreate")
 	purego.RegisterLibFunc(&b.cgEventTapEnable, cgLib, "CGEventTapEnable")
+	purego.RegisterLibFunc(&b.cgEventTapIsEnabled, cgLib, "CGEventTapIsEnabled")
+	if _, err := purego.Dlsym(cgLib, "CGPreflightListenEventAccess"); err == nil {
+		purego.RegisterLibFunc(&b.cgPreflightListenEventAccess, cgLib, "CGPreflightListenEventAccess")
+	}
+	if _, err := purego.Dlsym(cgLib, "CGRequestListenEventAccess"); err == nil {
+		purego.RegisterLibFunc(&b.cgRequestListenEventAccess, cgLib, "CGRequestListenEventAccess")
+	}
 	purego.RegisterLibFunc(&b.cgEventSourceCreate, cgLib, "CGEventSourceCreate")
 	purego.RegisterLibFunc(&b.cgEventSourceSetSuppressionIntv, cgLib, "CGEventSourceSetLocalEventsSuppressionInterval")
 	if _, err := purego.Dlsym(cgLib, "CGSetLocalEventsSuppressionInterval"); err == nil {
@@ -248,17 +271,10 @@ func NewBackend() (Backend, error) {
 	b.commonModes = derefSymbol(cfLib, "kCFRunLoopCommonModes")
 	b.defaultMode = derefSymbol(cfLib, "kCFRunLoopDefaultMode")
 
+	b.loadAccessibility(cfLib)
+
 	b.mainDisplay = b.cgMainDisplayID()
-	b.width = int(b.cgDisplayPixelsWide(b.mainDisplay))
-	b.height = int(b.cgDisplayPixelsHigh(b.mainDisplay))
-	if b.width <= 0 {
-		b.width = 1440
-	}
-	if b.height <= 0 {
-		b.height = 900
-	}
-	b.centerX = float64(b.width) / 2.0
-	b.centerY = float64(b.height) / 2.0
+	b.ScreenSize()
 
 	// Our own event source: no local-event suppression after we post or warp,
 	// so the physical mouse never "freezes" for 250ms.
@@ -294,15 +310,81 @@ func derefSymbol(lib uintptr, name string) uintptr {
 	return **(**uintptr)(unsafe.Pointer(&addr))
 }
 
+// loadAccessibility looks up the functions that tell whether this app has the
+// Accessibility permission, and that ask the user for it.
+func (b *darwinBackend) loadAccessibility(cfLib uintptr) {
+	lib, err := purego.Dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return
+	}
+	if _, err := purego.Dlsym(lib, "AXIsProcessTrusted"); err != nil {
+		return
+	}
+	purego.RegisterLibFunc(&b.axIsProcessTrusted, lib, "AXIsProcessTrusted")
+
+	prompt := derefSymbol(lib, "kAXTrustedCheckOptionPrompt")
+	yes := derefSymbol(cfLib, "kCFBooleanTrue")
+	keyCalls, err1 := purego.Dlsym(cfLib, "kCFTypeDictionaryKeyCallBacks")
+	valueCalls, err2 := purego.Dlsym(cfLib, "kCFTypeDictionaryValueCallBacks")
+	_, err3 := purego.Dlsym(lib, "AXIsProcessTrustedWithOptions")
+	if prompt == 0 || yes == 0 || err1 != nil || err2 != nil || err3 != nil {
+		return
+	}
+	var trustedWithOptions func(uintptr) bool
+	var dictionaryCreate func(uintptr, *uintptr, *uintptr, int, uintptr, uintptr) uintptr
+	purego.RegisterLibFunc(&trustedWithOptions, lib, "AXIsProcessTrustedWithOptions")
+	purego.RegisterLibFunc(&dictionaryCreate, cfLib, "CFDictionaryCreate")
+	b.axPromptTrusted = func() {
+		if options := dictionaryCreate(0, &prompt, &yes, 1, keyCalls, valueCalls); options != 0 {
+			trustedWithOptions(options)
+			b.cfRelease(options)
+		}
+	}
+}
+
 func (b *darwinBackend) ScreenSize() (int, int) {
-	return b.width, b.height
+	var ids [16]uint32
+	var n uint32
+	var displays []rect
+	if b.cgGetActiveDisplayList(uint32(len(ids)), &ids[0], &n) == 0 {
+		for _, id := range ids[:min(int(n), len(ids))] {
+			if r := b.cgDisplayBounds(id); r.W > 0 && r.H > 0 {
+				displays = append(displays, rect{r.X, r.Y, r.W, r.H})
+			}
+		}
+	}
+	if len(displays) > 0 {
+		b.desk.Store(newDesktop(displays))
+	} else if b.desk.Load() == nil { // asleep, perhaps
+		b.desk.Store(newDesktop([]rect{{0, 0, 1440, 900}}))
+	}
+	d := b.desk.Load()
+	return int(d.w), int(d.h)
+}
+
+// SetStatusFunc sets what is told whether local input can be captured.
+func (b *darwinBackend) SetStatusFunc(fn func(error)) {
+	b.mu.Lock()
+	b.onStatus = fn
+	b.mu.Unlock()
+}
+
+func (b *darwinBackend) report(err error) {
+	b.mu.Lock()
+	fn := b.onStatus
+	b.mu.Unlock()
+	if fn != nil {
+		fn(err)
+	}
 }
 
 func (b *darwinBackend) CursorPos() (int32, int32, error) {
 	x, y := b.cursorPosF()
-	return int32(x), int32(y), nil
+	d := b.desk.Load()
+	return int32(x - d.x), int32(y - d.y), nil
 }
 
+// cursorPosF returns the global position, which other displays can make negative.
 func (b *darwinBackend) cursorPosF() (float64, float64) {
 	ev := b.cgEventCreate(0)
 	if ev == 0 {
@@ -314,66 +396,103 @@ func (b *darwinBackend) cursorPosF() (float64, float64) {
 }
 
 func (b *darwinBackend) emit(ev CapturedEvent) {
-	select {
-	case b.events <- ev:
-	default:
-		// Never block the event tap thread: macOS disables slow taps.
-	}
+	b.events.push(ev)
 }
 
 func (b *darwinBackend) Start(ctx context.Context, onEvent func(CapturedEvent)) error {
 	// Dispatch captured events off the tap thread, preserving order.
+	go b.events.run(ctx, onEvent)
+	b.mu.Lock()
+	previous, end := b.captureEnd, make(chan struct{})
+	b.captureEnd = end
+	b.mu.Unlock()
 	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case ev := <-b.events:
-				if onEvent != nil {
-					onEvent(ev)
-				}
-			}
+		defer close(end)
+		if previous != nil { // two taps would report everything twice
+			<-previous
 		}
+		b.captureLoop(ctx)
 	}()
-
-	ready := make(chan bool, 1)
-	go b.runEventTap(ctx, ready)
-	if <-ready {
-		return nil
-	}
-
-	go b.pollLoop(ctx)
-	return errors.New("macOS: grant Suture Accessibility and Input Monitoring permission (System Settings → Privacy & Security), then restart Suture; keyboard capture is disabled until then")
+	return nil
 }
 
-func (b *darwinBackend) runEventTap(ctx context.Context, ready chan<- bool) {
+// captureLoop keeps an event tap alive until ctx is done. It waits for the
+// permissions that takes, so granting them later works without a restart.
+func (b *darwinBackend) captureLoop(ctx context.Context) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	tapCallbackOnce.Do(func() {
 		tapCallbackPtr = purego.NewCallback(darwinTapCallback)
 	})
+	reported := ""
+	for ctx.Err() == nil {
+		err := b.missingAccess()
+		if err == nil && b.runEventTap(ctx, func() {
+			reported = ""
+			b.report(nil)
+		}) {
+			continue // it ran, and ended: find out why
+		}
+		if err == nil {
+			err = &PermissionError{PermInputMonitoring}
+		}
+		if err.Error() != reported {
+			reported = err.Error()
+			log.Printf("[suture] input capture is off: %v", err)
+			b.report(err)
+		}
+		b.askAccess()
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
 
+// missingAccess returns the permission known to be missing, if any.
+func (b *darwinBackend) missingAccess() error {
+	if b.axIsProcessTrusted != nil && !b.axIsProcessTrusted() {
+		return &PermissionError{PermAccessibility}
+	}
+	return nil
+}
+
+// askAccess has macOS ask the user, once per launch, for what is missing. That
+// also puts Suture on the lists in System Settings.
+func (b *darwinBackend) askAccess() {
+	if b.askedAccess.Swap(true) {
+		return
+	}
+	if b.axPromptTrusted != nil && b.missingAccess() != nil {
+		b.axPromptTrusted()
+	}
+	if b.cgPreflightListenEventAccess != nil && b.cgRequestListenEventAccess != nil && !b.cgPreflightListenEventAccess() {
+		b.cgRequestListenEventAccess()
+	}
+}
+
+// runEventTap captures input until ctx is done or macOS takes the tap away. It
+// returns false if there was no tap to be had.
+func (b *darwinBackend) runEventTap(ctx context.Context, started func()) bool {
 	tap := b.cgEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptDefault, tapEventMask, tapCallbackPtr, 0)
 	if tap == 0 {
 		tap = b.cgEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptDefault, tapEventMask, tapCallbackPtr, 0)
 	}
 	if tap == 0 || b.commonModes == 0 || b.defaultMode == 0 {
-		ready <- false
-		return
+		return false
 	}
 	src := b.cfMachPortCreateRunLoopSource(0, tap, 0)
 	if src == 0 {
 		b.cfMachPortInvalidate(tap)
 		b.cfRelease(tap)
-		ready <- false
-		return
+		return false
 	}
 	rl := b.cfRunLoopGetCurrent()
 	b.cfRunLoopAddSource(rl, src, b.commonModes)
 	b.cgEventTapEnable(tap, true)
 	b.tap.Store(tap)
-	ready <- true
+	started()
 
 	stopped := make(chan struct{})
 	go func() {
@@ -384,22 +503,43 @@ func (b *darwinBackend) runEventTap(ctx context.Context, ready chan<- bool) {
 		}
 	}()
 
-	for ctx.Err() == nil {
+	// Display sleep or a password field may switch the tap off for a moment, but
+	// one that stays off would leave a grabbed pointer frozen.
+	off := 0
+	for ctx.Err() == nil && off < 3 {
 		b.cfRunLoopRunInMode(b.defaultMode, 0.5, false)
+		if b.cgEventTapIsEnabled(tap) {
+			off = 0
+			continue
+		}
+		off++
+		if b.missingAccess() != nil {
+			break
+		}
+		b.cgEventTapEnable(tap, true)
 	}
 	close(stopped)
 
-	b.tap.Store(0)
+	// After a restart of the engine, the tap may already be a newer one.
+	if b.tap.CompareAndSwap(tap, 0) {
+		_ = b.SetGrabbed(false)
+	}
+	if ctx.Err() == nil { // the engine still thinks it controls a peer
+		b.report(errTapLost)
+	}
 	b.cgEventTapEnable(tap, false)
 	b.cfMachPortInvalidate(tap)
 	b.cfRelease(src)
 	b.cfRelease(tap)
+	return true
 }
+
+var errTapLost = fmt.Errorf("macOS stopped sending input events to Suture")
 
 // darwinTapCallback is the CGEventTapCallBack. Returning 0 swallows the event.
 func darwinTapCallback(proxy, typ, event, refcon uintptr) uintptr {
 	b := activeDarwinBackend.Load()
-	if b == nil || event == 0 {
+	if b == nil {
 		return event
 	}
 	t := uint32(typ)
@@ -407,6 +547,9 @@ func darwinTapCallback(proxy, typ, event, refcon uintptr) uintptr {
 		if tap := b.tap.Load(); tap != 0 {
 			b.cgEventTapEnable(tap, true)
 		}
+		return event
+	}
+	if event == 0 {
 		return event
 	}
 	if b.cgEventGetIntegerValueField(event, kCGEventSourceUserData) == sutureEventMagic {
@@ -425,18 +568,13 @@ func darwinTapCallback(proxy, typ, event, refcon uintptr) uintptr {
 			return 0
 		}
 		pt := b.cgEventGetLocation(event)
-		b.emit(CapturedEvent{Kind: EventCursorPos, X: int32(pt.X), Y: int32(pt.Y)})
+		d := b.desk.Load()
+		b.emit(CapturedEvent{Kind: EventCursorPos, X: int32(pt.X - d.x), Y: int32(pt.Y - d.y), Held: t != kCGEventMouseMoved})
 		return event
 
 	case kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown,
 		kCGEventLeftMouseUp, kCGEventRightMouseUp, kCGEventOtherMouseUp:
 		down := t == kCGEventLeftMouseDown || t == kCGEventRightMouseDown || t == kCGEventOtherMouseDown
-		if !grabbed {
-			if down {
-				b.emit(CapturedEvent{Kind: EventLocalClick})
-			}
-			return event
-		}
 		var btn uint8
 		switch t {
 		case kCGEventLeftMouseDown, kCGEventLeftMouseUp:
@@ -452,6 +590,17 @@ func darwinTapCallback(proxy, typ, event, refcon uintptr) uintptr {
 			default:
 				btn = 2
 			}
+		}
+		if !grabbed {
+			b.passedButtons[btn] = down
+			if down {
+				b.emit(CapturedEvent{Kind: EventLocalClick})
+			}
+			return event
+		}
+		if !down && b.passedButtons[btn] {
+			b.passedButtons[btn] = false
+			return event
 		}
 		b.emit(CapturedEvent{Kind: EventMouseButton, Button: btn, Down: down})
 		return 0
@@ -471,31 +620,40 @@ func darwinTapCallback(proxy, typ, event, refcon uintptr) uintptr {
 		return 0
 
 	case kCGEventKeyDown, kCGEventKeyUp, kCGEventFlagsChanged:
-		if !grabbed && !b.kbdGrabbed.Load() {
-			return event
-		}
 		kc := uint16(b.cgEventGetIntegerValueField(event, kCGKeyboardEventKeycode))
 		flags := b.cgEventGetFlags(event)
+		pressed := t == kCGEventKeyDown
+		if t == kCGEventFlagsChanged {
+			pressed, _ = modifierDown(kc, flags)
+		}
+		if !grabbed && !b.kbdGrabbed.Load() {
+			if int(kc) < len(b.passedKeys) {
+				b.passedKeys[kc] = pressed
+			}
+			return event
+		}
+		result := uintptr(0)
+		if int(kc) < len(b.passedKeys) && !pressed && b.passedKeys[kc] {
+			b.passedKeys[kc] = false
+			result = event
+		}
 		vk, ok := macKeyToVK[kc]
 		if !ok {
-			return 0
+			return result
 		}
 		mods := flagsToMods(flags)
 		if t == kCGEventFlagsChanged {
 			if kc == 0x39 { // Caps Lock reports a toggle, forward a full press.
 				b.emit(CapturedEvent{Kind: EventKey, Key: vk, ScanCode: uint32(kc), Down: true, Modifiers: mods})
 				b.emit(CapturedEvent{Kind: EventKey, Key: vk, ScanCode: uint32(kc), Down: false, Modifiers: mods})
-				return 0
+				return result
 			}
-			down, isMod := modifierDown(kc, flags)
-			if !isMod {
-				return 0
+			if _, isMod := modifierDown(kc, flags); !isMod {
+				return result
 			}
-			b.emit(CapturedEvent{Kind: EventKey, Key: vk, ScanCode: uint32(kc), Down: down, Modifiers: mods})
-			return 0
 		}
-		b.emit(CapturedEvent{Kind: EventKey, Key: vk, ScanCode: uint32(kc), Down: t == kCGEventKeyDown, Modifiers: mods})
-		return 0
+		b.emit(CapturedEvent{Kind: EventKey, Key: vk, ScanCode: uint32(kc), Down: pressed, Modifiers: mods})
+		return result
 	}
 	return event
 }
@@ -550,45 +708,12 @@ func flagsToMods(flags uint64) uint32 {
 	return m
 }
 
-// pollLoop is the fallback used when the event tap cannot be created
-// (missing Accessibility permission): edge detection by polling, and grabbed
-// mode by warping the cursor back to the center.
-func (b *darwinBackend) pollLoop(ctx context.Context) {
-	ticker := time.NewTicker(8 * time.Millisecond)
-	defer ticker.Stop()
-	var lastX, lastY int32 = -1, -1
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if time.Now().UnixNano()-b.lastInjectedNs.Load() < int64(100*time.Millisecond) {
-				continue
-			}
-			x, y, _ := b.CursorPos()
-			if b.grabbed.Load() {
-				dx := x - int32(b.centerX)
-				dy := y - int32(b.centerY)
-				if dx != 0 || dy != 0 {
-					b.warp(b.centerX, b.centerY)
-					b.emit(CapturedEvent{Kind: EventMouseDelta, DX: dx, DY: dy})
-				}
-				continue
-			}
-			if x != lastX || y != lastY {
-				lastX, lastY = x, y
-				b.emit(CapturedEvent{Kind: EventCursorPos, X: x, Y: y})
-			}
-		}
-	}
-}
-
-// warp moves the cursor without the 250ms local-event suppression macOS
-// normally applies after CGWarpMouseCursorPosition (re-associating right after
-// the warp cancels it).
+// warp moves the cursor to a global position without the 250ms local-event
+// suppression macOS normally applies after CGWarpMouseCursorPosition
+// (re-associating right after the warp cancels it).
 func (b *darwinBackend) warp(x, y float64) {
 	b.cgWarpMouseCursorPosition(cgPoint{X: x, Y: y})
-	if b.tap.Load() == 0 || !b.grabbed.Load() {
+	if !b.grabbed.Load() {
 		b.cgAssociateMouse(true)
 	}
 }
@@ -597,25 +722,33 @@ func (b *darwinBackend) SetGrabbed(grabbed bool) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if grabbed {
+		if b.tap.Load() == 0 {
+			if err := b.missingAccess(); err != nil {
+				return err
+			}
+			return &PermissionError{PermInputMonitoring}
+		}
 		b.grabbed.Store(true)
 		if !b.cursorHide {
 			b.cgDisplayHideCursor(b.mainDisplay)
 			b.cursorHide = true
 		}
+		// Freeze the cursor where it left; the tap reports raw deltas.
+		b.cgAssociateMouse(false)
 		if b.tap.Load() != 0 {
-			// Freeze the cursor where it left; the tap reports raw deltas.
-			b.cgAssociateMouse(false)
-		} else {
-			b.cgWarpMouseCursorPosition(cgPoint{X: b.centerX, Y: b.centerY})
-			b.cgAssociateMouse(true)
+			return nil
 		}
-		return nil
+		// The tap ended meanwhile, and saw nothing to release yet.
 	}
 	b.grabbed.Store(false)
+	b.kbdGrabbed.Store(false) // as on the other systems, or the keyboard stays dead
 	b.cgAssociateMouse(true)
 	if b.cursorHide {
 		b.cgDisplayShowCursor(b.mainDisplay)
 		b.cursorHide = false
+	}
+	if grabbed {
+		return errTapLost
 	}
 	return nil
 }
@@ -626,7 +759,8 @@ func (b *darwinBackend) SetKeyboardGrabbed(grabbed bool) error {
 }
 
 func (b *darwinBackend) WarpCursor(x, y int32) error {
-	b.warp(float64(x), float64(y))
+	d := b.desk.Load()
+	b.warp(d.clamp(d.x+float64(x), d.y+float64(y)))
 	return nil
 }
 
@@ -678,17 +812,12 @@ func (b *darwinBackend) injPosLocked() (float64, float64) {
 	return b.injX, b.injY
 }
 
-func (b *darwinBackend) clamp(x, y float64) (float64, float64) {
-	x = min(max(x, 0), float64(b.width-1))
-	y = min(max(y, 0), float64(b.height-1))
-	return x, y
-}
-
 func (b *darwinBackend) InjectMouseMove(x, y int32) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	px, py := b.injPosLocked()
-	nx, ny := b.clamp(float64(x), float64(y))
+	d := b.desk.Load()
+	nx, ny := d.clamp(d.x+float64(x), d.y+float64(y))
 	b.injectMoveLocked(px, py, nx, ny)
 	return nil
 }
@@ -697,7 +826,7 @@ func (b *darwinBackend) InjectMouseRel(dx, dy int32) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	px, py := b.injPosLocked()
-	nx, ny := b.clamp(px+float64(dx), py+float64(dy))
+	nx, ny := b.desk.Load().clamp(px+float64(dx), py+float64(dy))
 	b.injectMoveLocked(px, py, nx, ny)
 	return nil
 }

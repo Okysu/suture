@@ -60,6 +60,8 @@ type Transition struct {
 	NormY float64
 }
 
+const edgeTolerance = 160.0 // Generous tolerance for slightly offset screens
+
 // Topology manages the 2D arrangement of all screens and resolves edge crossings.
 type Topology struct {
 	mu             sync.RWMutex
@@ -140,8 +142,12 @@ func (t *Topology) ReplaceAllPlacements(placements []config.ScreenPlacement) {
 		if cur, ok := t.screens[p.DeviceID]; ok {
 			cur.X = p.X
 			cur.Y = p.Y
-			cur.Width = w
-			cur.Height = h
+			// A device knows its own screen, and a connected one has told its
+			// size: what another device remembers of it may be outdated.
+			if !cur.IsLocal && !cur.Online {
+				cur.Width = w
+				cur.Height = h
+			}
 			if p.DeviceName != "" {
 				cur.DeviceName = p.DeviceName
 			}
@@ -188,21 +194,19 @@ func (t *Topology) UpsertScreen(s Screen) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if cur, ok := t.screens[s.DeviceID]; ok {
+		cur.DeviceName = s.DeviceName
+		cur.OS = s.OS
+		t.resizeLocked(cur, s.Width, s.Height)
+		cur.Online = s.Online
+		cur.IsLocal = s.IsLocal
+		return
+	}
 	if s.Width <= 0 {
 		s.Width = 1920
 	}
 	if s.Height <= 0 {
 		s.Height = 1080
-	}
-
-	if cur, ok := t.screens[s.DeviceID]; ok {
-		cur.DeviceName = s.DeviceName
-		cur.OS = s.OS
-		cur.Width = s.Width
-		cur.Height = s.Height
-		cur.Online = s.Online
-		cur.IsLocal = s.IsLocal
-		return
 	}
 
 	// Auto-place new screen adjacent to the rightmost screen (or at 0,0 if local/first).
@@ -221,6 +225,36 @@ func (t *Topology) UpsertScreen(s Screen) {
 	}
 	cp := s
 	t.screens[s.DeviceID] = &cp
+}
+
+// Resize updates the size of a screen and reports whether that changed it.
+func (t *Topology) Resize(deviceID string, width, height int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	s, ok := t.screens[deviceID]
+	return ok && t.resizeLocked(s, width, height)
+}
+
+// resizeLocked keeps the screens right of and below s next to it: otherwise its
+// edges would lead nowhere after a change of resolution.
+func (t *Topology) resizeLocked(s *Screen, width, height int) bool {
+	if width <= 0 || height <= 0 || (width == s.Width && height == s.Height) {
+		return false
+	}
+	right, bottom := s.X+float64(s.Width), s.Y+float64(s.Height)
+	for _, o := range t.screens {
+		if o == s {
+			continue
+		}
+		if o.X >= right-edgeTolerance {
+			o.X += float64(width - s.Width)
+		}
+		if o.Y >= bottom-edgeTolerance {
+			o.Y += float64(height - s.Height)
+		}
+	}
+	s.Width, s.Height = width, height
+	return true
 }
 
 // SetOnline updates a screen's online status.
@@ -378,8 +412,6 @@ func (t *Topology) CheckEdgeTransition(fromID string, x, y int32) (Transition, b
 	// Global virtual coordinate of cursor along the crossed edge.
 	gx := src.X + float64(x)
 	gy := src.Y + float64(y)
-
-	const edgeTolerance = 160.0 // Generous tolerance for slightly offset screens
 
 	var best *Screen
 	bestDist := math.MaxFloat64

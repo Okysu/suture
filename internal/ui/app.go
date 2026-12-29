@@ -15,6 +15,7 @@ import (
 
 	"github.com/okysu/suture/internal/config"
 	"github.com/okysu/suture/internal/engine"
+	"github.com/okysu/suture/internal/input"
 )
 
 // headerHeight is the height of the header row, which is also the window's
@@ -373,17 +374,35 @@ func (a *App) subHeader(c *ui.Context, tk *theme.Tokens, title string) {
 }
 
 func (a *App) buildBanners(c *ui.Context, tk *theme.Tokens, snap engine.Snapshot) {
-	banner := func(key, msg string, bg, border, fg ui.Color) {
+	banner := func(key, msg string, bg, border, fg ui.Color, actions func()) {
 		ui.Row(c).Key(key).Margin(12, 16, 0, 16).Padding(9, 12).Gap(10).Radius(8).AlignItems(ui.Center).
 			Background(bg).Border(1, border).Children(func() {
 			ui.Icon(c, lucide.CircleAlert()).FontSize(15).TextColor(fg)
 			ui.Text(c, msg).FontSize(13).TextColor(tk.Text).Grow(1).MinWidth(0)
+			if actions != nil {
+				actions()
+			}
 		})
 	}
 	if snap.LastError != "" {
-		banner("error", snap.LastError, tk.ErrorBg, tk.ErrorBorder, tk.Error)
+		banner("error", snap.LastError, tk.ErrorBg, tk.ErrorBorder, tk.Error, nil)
 	}
-	if snap.InputError != "" {
-		banner("input", fmtMsg(a.tr().InputError, snap.InputError), tk.WarningBg, tk.WarningBorder, tk.Warning)
+	m := a.tr()
+	switch {
+	case snap.InputAccess != "":
+		msg, pane := m.InputAccessibility, "Privacy_Accessibility"
+		if snap.InputAccess == input.PermInputMonitoring {
+			msg, pane = m.InputMonitoring, "Privacy_ListenEvent"
+		}
+		banner("input", msg, tk.WarningBg, tk.WarningBorder, tk.Warning, func() {
+			if quietButton(c, tk, m.OpenSettings, true, false).Clicked() {
+				openURL("x-apple.systempreferences:com.apple.preference.security?" + pane)
+			}
+			if quietButton(c, tk, m.UpdateRestart, true, true).Clicked() {
+				mygo.App.Relaunch()
+			}
+		})
+	case snap.InputError != "":
+		banner("input", fmtMsg(m.InputError, snap.InputError), tk.WarningBg, tk.WarningBorder, tk.Warning, nil)
 	}
 }
