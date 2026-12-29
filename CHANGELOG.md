@@ -4,6 +4,8 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-29
+
 ### Added
 - macOS: when a permission is missing, Suture says which one, opens the right page of System Settings, and starts to work as soon as it is granted.
 
