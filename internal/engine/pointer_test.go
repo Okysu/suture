@@ -329,14 +329,21 @@ func TestReplacedConnection(t *testing.T) {
 	eventually(t, "the new connection", func() bool { p := a.peer("b"); return p != nil && p != old })
 	<-old.Done()
 	time.Sleep(50 * time.Millisecond)
-	if _, _, grabbed, _ := a.in.get(); a.active() != "b" || !grabbed {
+	if sc, _ := a.topo.Get("b"); !sc.Online {
+		t.Error("b counts as offline")
+	}
+	_, _, grabbed, _ := a.in.get()
+	if a.active() == "a" && !grabbed {
+		// b closed the old connection before a knew of the new one: to a that
+		// is a disconnect. The pointer is free, and can go back.
+		enter(t, a, b)
+		return
+	}
+	if a.active() != "b" || !grabbed {
 		t.Fatalf("active %s, grabbed %v", a.active(), grabbed)
 	}
 	a.by(50, 0)
 	eventually(t, "b's pointer moving on", func() bool { x, _, _, _ := b.in.get(); return x == 351 })
-	if sc, _ := a.topo.Get("b"); !sc.Online {
-		t.Error("b counts as offline")
-	}
 }
 
 // Without the macOS permission the pointer stays free, and losing it later

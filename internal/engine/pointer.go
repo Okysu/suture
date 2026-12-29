@@ -65,6 +65,10 @@ func (e *Engine) onPeerDisconnected(peer *snet.PeerConn) {
 		delete(e.peers, id)
 		next = nil
 	}
+	if next == nil {
+		// Before a new connection can register: it marks the screen online.
+		e.topo.SetOnline(id, false)
+	}
 	// If this peer was driving our input, keys/buttons it pressed must not
 	// stay held just because the connection died before its ScreenLeave.
 	wasInjecting := e.injector == peer
@@ -105,7 +109,6 @@ func (e *Engine) onPeerDisconnected(peer *snet.PeerConn) {
 	} else if needKbdUngrab && e.inputBackend != nil {
 		_ = e.inputBackend.SetKeyboardGrabbed(false)
 	}
-	e.topo.SetOnline(id, false)
 	e.notify()
 }
 

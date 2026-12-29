@@ -4,6 +4,9 @@ All notable changes to **Suture** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- A device that reconnected at the moment its old connection closed could count as offline, so that the pointer could not reach it.
+
 ## [v0.3.2] - 2026-12-29
 
 ### Added
